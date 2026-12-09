@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "cpu_sample_seconds": 1,
+  "command_timeout_seconds": 5,
+  "thresholds": {
+    "cpu": {
+      "warning": 75,
+      "critical": 90
+    },
+    "load": {
+      "warning": 1.0,
+      "critical": 2.0
+    },
+    "memory": {
+      "warning": 80,
+      "critical": 95
+    },
+    "swap": {
+      "warning": 50,
+      "critical": 85
+    },
+    "disk": {
+      "warning": 75,
+      "critical": 90
+    },
+    "inodes": {
+      "warning": 75,
+      "critical": 90
+    },
+    "zombies": {
+      "warning": 1,
+      "critical": 10
+    },
+    "blocked": {
+      "warning": 3,
+      "critical": 10
+    },
+    "memory_pressure": {
+      "warning": 5,
+      "critical": 20
+    },
+    "io_pressure": {
+      "warning": 10,
+      "critical": 30
+    }
+  },
+  "filesystems": [
+    "/"
+  ],
+  "services": [
+    "systemd-journald.service"
+  ],
+  "pressure_enabled": true
+}

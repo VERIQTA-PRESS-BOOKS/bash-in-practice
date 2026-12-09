@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+
+set -u
+set -o pipefail
+
+APP_ROOT=$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 5
+
+source "$APP_ROOT/lib/common.sh" || exit 5
+source "$APP_ROOT/lib/report.sh" || exit 5
+
+if (( $# != 2 )); then
+    printf \
+        'Usage: compare-reports OLD_REPORT NEW_REPORT\n' \
+        >&2
+
+    exit 4
+fi
+
+old_report=$1
+new_report=$2
+
+validate_report "$old_report" || exit 4
+validate_report "$new_report" || exit 4
+
+jq -n \
+    --slurpfile old "$old_report" \
+    --slurpfile new "$new_report" '
+
+    ($old[0].endpoints | INDEX(.id)) as $previous
+
+    | ($new[0].endpoints | INDEX(.id)) as $current
+
+    | (
+        (($previous | keys) + ($current | keys))
+        | unique
+      ) as $ids
+
+    | {
+        previous_started_at: $old[0].started_at,
+        current_started_at: $new[0].started_at,
+
+        previous_overall: $old[0].overall,
+        current_overall: $new[0].overall,
+
+        changes: [
+            $ids[] as $id
+
+            | ($previous[$id] // null) as $before
+
+            | ($current[$id] // null) as $after
+
+            | {
+                id: $id,
+
+                previous_state: $before.state,
+                current_state: $after.state,
+
+                previous_latency_ms:
+                    $before.latency_ms,
+
+                current_latency_ms:
+                    $after.latency_ms,
+
+                latency_change_ms: (
+                    if (
+                        $before.latency_ms != null
+                        and $after.latency_ms != null
+                    )
+                    then (
+                        $after.latency_ms
+                        - $before.latency_ms
+                    )
+                    else null
+                    end
+                ),
+
+                transition: (
+                    if $before == null
+                    then "ADDED"
+
+                    elif $after == null
+                    then "REMOVED"
+
+                    elif $before.state == $after.state
+                    then "UNCHANGED"
+
+                    elif $after.state == "ERROR"
+                    then "MONITORING_ERROR"
+
+                    elif $after.state == "UNKNOWN"
+                    then "ASSESSMENT_INCOMPLETE"
+
+                    elif $after.state == "UNHEALTHY"
+                    then "NEWLY_UNHEALTHY"
+
+                    elif $after.state == "HEALTHY"
+                    then "HEALTH_RESTORED_OR_CONFIRMED"
+
+                    elif $after.state == "DEGRADED"
+                    then "DEGRADED_STATE_OBSERVED"
+
+                    else "STATE_CHANGED"
+                    end
+                )
+            }
+        ]
+    }
+
+'

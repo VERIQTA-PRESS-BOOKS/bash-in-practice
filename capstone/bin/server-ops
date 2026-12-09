@@ -1,0 +1,680 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+readonly SCRIPT_NAME="${0##*/}"
+
+SCRIPT_DIR="$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &&
+    pwd
+)" || exit 1
+
+PROJECT_DIR="$(
+    cd -- "$SCRIPT_DIR/.." &&
+    pwd
+)" || exit 1
+
+COMMON_LIBRARY="$PROJECT_DIR/lib/common.sh"
+CHECKS_LIBRARY="$PROJECT_DIR/lib/checks.sh"
+
+if [[ ! -r "$COMMON_LIBRARY" ]]; then
+    printf 'ERROR: Missing library: %s\n' \
+        "$COMMON_LIBRARY" >&2
+    exit 5
+fi
+
+if [[ ! -r "$CHECKS_LIBRARY" ]]; then
+    printf 'ERROR: Missing library: %s\n' \
+        "$CHECKS_LIBRARY" >&2
+    exit 5
+fi
+
+# shellcheck source=../lib/common.sh
+source "$COMMON_LIBRARY"
+# shellcheck source=../lib/checks.sh
+source "$CHECKS_LIBRARY"
+
+config_file="$PROJECT_DIR/config/server-ops.conf"
+report_directory="$PROJECT_DIR/reports"
+log_directory="$PROJECT_DIR/logs"
+
+remote_host=""
+process_name=""
+restart_requested=0
+temp_dir=""
+
+DISK_THRESHOLD=85
+MEMORY_THRESHOLD=90
+SERVICE=""
+PORT=""
+ENDPOINT=""
+LOG_PATTERN="ERROR"
+LOG_FILE=""
+API_URL=""
+
+host_name=""
+os_name=""
+disk_usage="null"
+memory_usage="null"
+
+disk_status="unknown"
+memory_status="unknown"
+service_status="not_configured"
+port_status="not_configured"
+endpoint_status="not_configured"
+api_status="not_configured"
+process_status="not_requested"
+remote_status="not_requested"
+log_status="not_configured"
+log_count="null"
+
+overall_status="healthy"
+
+lock_file="$log_directory/server-ops.lock"
+
+usage() {
+    cat <<EOF
+Usage:
+  $SCRIPT_NAME [options]
+
+Options:
+  -c, --config FILE
+      Configuration file.
+
+  --process NAME
+      Check whether a process is running.
+
+  --remote HOST
+      Perform a read-only SSH connectivity check.
+
+  --restart-service
+      Restart the configured service if it is inactive.
+      Requires appropriate permissions.
+
+  -d, --dry-run
+      Show state-changing commands without executing them.
+
+  --debug
+      Enable additional diagnostic logging.
+
+  -h, --help
+      Show help.
+EOF
+}
+
+parse_args() {
+    while (( $# > 0 )); do
+        case "$1" in
+            -c|--config)
+                if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then
+                    log_error "$1 requires a file path"
+                    return "$EXIT_USAGE"
+                fi
+
+                config_file="$2"
+                shift 2
+                ;;
+
+            --process)
+                if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then
+                    log_error "$1 requires a process name"
+                    return "$EXIT_USAGE"
+                fi
+
+                process_name="$2"
+                shift 2
+                ;;
+
+            --remote)
+                if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then
+                    log_error "$1 requires a host"
+                    return "$EXIT_USAGE"
+                fi
+
+                remote_host="$2"
+                shift 2
+                ;;
+
+            --restart-service)
+                restart_requested=1
+                shift
+                ;;
+
+            -d|--dry-run)
+                dry_run=1
+                shift
+                ;;
+
+            --debug)
+                debug=1
+                shift
+                ;;
+
+            -h|--help)
+                usage
+                exit "$EXIT_OK"
+                ;;
+
+            *)
+                log_error "Unknown argument: $1"
+                usage >&2
+                return "$EXIT_USAGE"
+                ;;
+        esac
+    done
+}
+
+load_config() {
+    if [[ ! -f "$config_file" || ! -r "$config_file" ]]; then
+        log_error \
+            "Configuration file is not readable: $config_file"
+        return "$EXIT_CONFIG"
+    fi
+
+    local line
+    local key
+    local value
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" ]] && continue
+        [[ "$line" == \#* ]] && continue
+
+        if [[ "$line" != *=* ]]; then
+            log_error \
+                "Invalid configuration line. Expected KEY=VALUE."
+            return "$EXIT_CONFIG"
+        fi
+
+        key="${line%%=*}"
+        value="${line#*=}"
+
+        case "$key" in
+            DISK_THRESHOLD)
+                DISK_THRESHOLD="$value"
+                ;;
+
+            MEMORY_THRESHOLD)
+                MEMORY_THRESHOLD="$value"
+                ;;
+
+            SERVICE)
+                SERVICE="$value"
+                ;;
+
+            PORT)
+                PORT="$value"
+                ;;
+
+            ENDPOINT)
+                ENDPOINT="$value"
+                ;;
+
+            LOG_PATTERN)
+                LOG_PATTERN="$value"
+                ;;
+
+            LOG_FILE)
+                LOG_FILE="$value"
+                ;;
+
+            API_URL)
+                API_URL="$value"
+                ;;
+
+            *)
+                log_error \
+                    "Unsupported configuration key: $key"
+                return "$EXIT_CONFIG"
+                ;;
+        esac
+    done < "$config_file"
+
+    return "$EXIT_OK"
+}
+
+validate_config() {
+    if ! validate_percentage "$DISK_THRESHOLD"; then
+        log_error \
+            "Invalid DISK_THRESHOLD: $DISK_THRESHOLD"
+        return "$EXIT_CONFIG"
+    fi
+
+    if ! validate_percentage "$MEMORY_THRESHOLD"; then
+        log_error \
+            "Invalid MEMORY_THRESHOLD: $MEMORY_THRESHOLD"
+        return "$EXIT_CONFIG"
+    fi
+
+    if [[ -n "$PORT" ]] &&
+       ! validate_port "$PORT"
+    then
+        log_error "Invalid PORT: $PORT"
+        return "$EXIT_CONFIG"
+    fi
+
+    if [[ -n "$PORT" ]]; then
+        PORT=$((10#$PORT))
+    fi
+
+    if [[ -n "$remote_host" && ! "$remote_host" =~ ^[[:alnum:]][[:alnum:]._-]*$ ]]; then
+        log_error "Expected an SSH hostname or configured alias"
+        return "$EXIT_USAGE"
+    fi
+
+    if (( restart_requested )) && [[ -z "$SERVICE" ]]; then
+        log_error "A configured SERVICE is required for --restart-service"
+        return "$EXIT_CONFIG"
+    fi
+
+    return "$EXIT_OK"
+}
+
+validate_dependencies() {
+    local command_name
+
+    for command_name in hostname df awk date mktemp mkdir rm mv flock jq; do
+        require_command "$command_name" ||
+            return "$EXIT_DEPENDENCY"
+    done
+
+    if [[ ! -r /proc/meminfo ]]; then
+        log_error \
+            "/proc/meminfo unavailable; Linux is required"
+        return "$EXIT_DEPENDENCY"
+    fi
+
+    if [[ -n "$SERVICE" ]]; then
+        require_command systemctl ||
+            return "$EXIT_DEPENDENCY"
+    fi
+
+    if [[ -n "$PORT" ]]; then
+        require_command ss ||
+            return "$EXIT_DEPENDENCY"
+
+        require_command grep ||
+            return "$EXIT_DEPENDENCY"
+    fi
+
+    if [[ -n "$ENDPOINT" || -n "$API_URL" ]]; then
+        for command_name in curl sleep; do
+            require_command "$command_name" || return "$EXIT_DEPENDENCY"
+        done
+    fi
+
+    if [[ -n "$LOG_FILE" ]]; then
+        require_command grep ||
+            return "$EXIT_DEPENDENCY"
+
+        require_command tail ||
+            return "$EXIT_DEPENDENCY"
+    fi
+
+    if [[ -n "$process_name" ]]; then
+        require_command pgrep ||
+            return "$EXIT_DEPENDENCY"
+    fi
+
+    if [[ -n "$remote_host" ]]; then
+        for command_name in ssh timeout sleep; do
+            require_command "$command_name" || return "$EXIT_DEPENDENCY"
+        done
+    fi
+
+    return "$EXIT_OK"
+}
+
+prepare_directories() {
+    if ! mkdir -p \
+        "$report_directory" \
+        "$log_directory"
+    then
+        log_error \
+            "Could not create report/log directories"
+        return "$EXIT_RUNTIME"
+    fi
+}
+
+acquire_lock() {
+    exec 9>>"$lock_file" || {
+        log_error \
+            "Could not open lock file: $lock_file"
+        return "$EXIT_RUNTIME"
+    }
+
+    if ! flock -n 9; then
+        log_error \
+            "Another toolkit instance is already running"
+        return "$EXIT_RUNTIME"
+    fi
+
+    log_debug "Execution lock acquired"
+
+    return "$EXIT_OK"
+}
+
+create_workspace() {
+    temp_dir="$(mktemp -d "$report_directory/.run.XXXXXXXX")" || {
+        log_error \
+            "Could not create temporary directory"
+        return "$EXIT_RUNTIME"
+    }
+
+    log_debug \
+        "Temporary workspace created: $temp_dir"
+}
+
+cleanup() {
+    local status=$?
+
+    if [[ -n "${temp_dir:-}" &&
+          -d "$temp_dir" ]]
+    then
+        if ! rm -rf -- "$temp_dir"; then
+            printf \
+                '%s [WARN] Could not remove temporary directory: %s\n' \
+                "$(timestamp)" \
+                "$temp_dir" \
+                >&2
+        fi
+    fi
+
+    return "$status"
+}
+
+mark_unhealthy() {
+    overall_status="unhealthy"
+}
+
+collect_host_information() {
+    host_name="$(get_hostname_value)" || {
+        host_name="unknown"
+        mark_unhealthy
+    }
+
+    os_name="$(get_os_name)" || {
+        os_name="unknown"
+    }
+}
+
+run_disk_check() {
+    disk_usage="$(get_disk_usage /)" || {
+        disk_usage="null"
+        disk_status="error"
+        mark_unhealthy
+        return
+    }
+
+    if check_disk_usage / "$DISK_THRESHOLD" "$disk_usage"; then
+        disk_status="healthy"
+    else
+        disk_status="unhealthy"
+        mark_unhealthy
+    fi
+}
+
+run_memory_check() {
+    memory_usage="$(get_memory_usage)" || {
+        memory_usage="null"
+        memory_status="error"
+        mark_unhealthy
+        return
+    }
+
+    if check_memory_usage "$MEMORY_THRESHOLD" "$memory_usage"; then
+        memory_status="healthy"
+    else
+        memory_status="unhealthy"
+        mark_unhealthy
+    fi
+}
+
+run_service_check() {
+    [[ -n "$SERVICE" ]] || return 0
+
+    if check_service "$SERVICE"; then
+        service_status="healthy"
+        return 0
+    fi
+
+    service_status="unhealthy"
+    mark_unhealthy
+
+    if (( restart_requested )); then
+        log_warn \
+            "Attempting configured service restart"
+
+        if restart_service "$SERVICE"; then
+            if (( dry_run )); then
+                log_info \
+                    "Dry-run mode: service state unchanged"
+                return 0
+            fi
+
+            if check_service "$SERVICE"; then
+                service_status="recovered"
+                log_info \
+                    "Service recovered after restart"
+                return 0
+            fi
+
+            log_error \
+                "Service remains inactive after restart"
+        fi
+    fi
+}
+
+run_port_check() {
+    [[ -n "$PORT" ]] || return 0
+
+    if check_port "$PORT"; then
+        port_status="healthy"
+    else
+        port_status="unhealthy"
+        mark_unhealthy
+    fi
+}
+
+run_endpoint_check() {
+    [[ -n "$ENDPOINT" ]] || return 0
+
+    if check_endpoint "$ENDPOINT"; then
+        endpoint_status="healthy"
+    else
+        endpoint_status="unhealthy"
+        mark_unhealthy
+    fi
+}
+
+run_api_check() {
+    [[ -n "$API_URL" ]] || return 0
+
+    if check_api_status "$API_URL"; then
+        api_status="healthy"
+    else
+        api_status="unhealthy"
+        mark_unhealthy
+    fi
+}
+
+run_process_check() {
+    [[ -n "$process_name" ]] || return 0
+
+    if check_process "$process_name"; then
+        process_status="healthy"
+    else
+        process_status="unhealthy"
+        mark_unhealthy
+    fi
+}
+
+run_remote_check() {
+    [[ -n "$remote_host" ]] || return 0
+
+    if check_remote_host_with_retry "$remote_host"; then
+        remote_status="healthy"
+    else
+        remote_status="unhealthy"
+        mark_unhealthy
+    fi
+}
+
+collect_log_matches() {
+    local log_match_file="$temp_dir/log-matches.txt"
+
+    [[ -n "$LOG_FILE" ]] || return 0
+
+    if get_log_matches "$LOG_FILE" "$LOG_PATTERN" 20 > "$log_match_file"; then
+        log_count="$(awk 'END {print NR+0}' "$log_match_file")" || return 1
+        log_status="complete"
+        log_info "Log inspection completed"
+        return 0
+    fi
+
+    log_status="error"
+    log_warn "Log inspection failed"
+    return 1
+}
+
+run_checks() {
+    collect_host_information
+    run_disk_check
+    run_memory_check
+    run_service_check
+    run_port_check
+    run_endpoint_check
+    run_api_check
+    run_process_check
+    run_remote_check
+
+    if ! collect_log_matches; then
+        log_warn \
+            "Continuing despite log-inspection failure"
+    fi
+}
+
+generate_report() {
+    local report_file
+    local generated_at
+    local report_id="${temp_dir##*.}"
+
+    generated_at="$(timestamp)"
+
+    report_file="$report_directory/report-$(date '+%Y%m%d-%H%M%S')-$report_id.json"
+
+    jq -n \
+        --arg generated_at "$generated_at" \
+        --arg hostname "$host_name" \
+        --arg os "$os_name" \
+        --argjson disk_usage "$disk_usage" \
+        --arg disk_status "$disk_status" \
+        --argjson memory_usage "$memory_usage" \
+        --arg memory_status "$memory_status" \
+        --arg service "$SERVICE" \
+        --arg service_status "$service_status" \
+        --arg port "$PORT" \
+        --arg port_status "$port_status" \
+        --arg endpoint "$ENDPOINT" \
+        --arg endpoint_status "$endpoint_status" \
+        --arg api_url "$API_URL" \
+        --arg api_status "$api_status" \
+        --arg process "$process_name" \
+        --arg process_status "$process_status" \
+        --arg remote "$remote_host" \
+        --arg remote_status "$remote_status" \
+        --arg log_status "$log_status" \
+        --argjson log_count "$log_count" \
+        --arg overall_status "$overall_status" \
+        '{
+            generated_at: $generated_at,
+            hostname: $hostname,
+            os: $os,
+            disk: {
+                usage_percent: $disk_usage,
+                status: $disk_status
+            },
+            memory: {
+                usage_percent: $memory_usage,
+                status: $memory_status
+            },
+            service: {
+                name: $service,
+                status: $service_status
+            },
+            port: {
+                number: $port,
+                status: $port_status
+            },
+            endpoint: {
+                url: $endpoint,
+                status: $endpoint_status
+            },
+            api: {
+                url: $api_url,
+                status: $api_status
+            },
+            process: {
+                name: $process,
+                status: $process_status
+            },
+            remote: {
+                host: $remote,
+                status: $remote_status
+            },
+            log_inspection: {status: $log_status, retained_matches: $log_count},
+            overall_status: $overall_status
+        }' > "$temp_dir/report.json" ||
+        return 1
+
+    mv -- "$temp_dir/report.json" "$report_file" || return 1
+
+    printf '%s\n' "$report_file"
+}
+
+main() {
+    parse_args "$@" || return $?
+
+    load_config || return $?
+
+    validate_config || return $?
+
+    validate_dependencies || return $?
+
+    prepare_directories || return $?
+
+    acquire_lock || return $?
+
+    create_workspace || return $?
+
+    log_info \
+        "Starting server operations checks"
+
+    run_checks
+
+    local report_file
+
+    report_file="$(generate_report)" || {
+        log_error "Report generation failed"
+        return "$EXIT_RUNTIME"
+    }
+
+    log_info \
+        "Server operations checks completed"
+
+    log_info \
+        "Report written: $report_file"
+
+    if [[ "$overall_status" == "healthy" ]]; then
+        return "$EXIT_OK"
+    fi
+
+    return "$EXIT_CHECK_FAILED"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    main "$@"
+fi

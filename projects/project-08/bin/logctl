@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 &&
+       BASH_VERSINFO[1] < 2) )); then
+
+    printf 'Bash 5.2 or later is required\n' >&2
+    exit 3
+fi
+
+APP_ROOT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 3
+
+readonly APP_ROOT
+
+source "$APP_ROOT/lib/common.sh" || exit 3
+source "$APP_ROOT/lib/ingest.sh" || exit 3
+
+show_help() {
+    cat <<'EOF'
+logctl — Application Log Analysis Engine
+
+USAGE:
+    logctl COMMAND [OPTIONS] FILE...
+
+COMMANDS:
+    validate    Validate input records
+    summary     Generate operational summary
+    filter      Select matching events
+    trace ID    Reconstruct request timeline
+    errors      Aggregate operational errors
+    latency     Calculate request latency metrics
+    detect      Evaluate operational thresholds
+    report      Generate comprehensive report
+
+OPTIONS:
+    --level LEVEL
+    --service SERVICE
+    --event EVENT
+    --from TIMESTAMP
+    --to TIMESTAMP
+    --config FILE
+    --allow-invalid
+    --format json|text
+    --help
+
+EXIT STATUSES:
+    0  Successful operation
+    1  Invalid records detected
+    2  Invalid command-line usage
+    3  Required resource unavailable
+    4  Internal processing failure
+    5  Operational threshold violation
+EOF
+}
+
+usage_error() {
+    diagnostic ERROR "$*"
+    exit "$EXIT_USAGE"
+}
+
+if [[ ${1-} == --help || ${1-} == -h ]]; then
+    show_help
+    exit "$EXIT_OK"
+fi
+
+(( $# > 0 )) ||
+    usage_error "A command is required"
+
+command_name=$1
+shift
+
+request_id=
+level=
+service=
+event=
+from=null
+to=null
+allow_invalid=0
+format=json
+
+config="$APP_ROOT/config/thresholds.json"
+
+declare -a files=()
+
+case $command_name in
+    validate|summary|filter|errors|latency|detect|report)
+        ;;
+
+    trace)
+        (( $# > 0 )) ||
+            usage_error "Request identifier required"
+
+        request_id=$1
+        shift
+
+        [[ $request_id =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] ||
+            usage_error "Invalid request identifier"
+        ;;
+
+    *)
+        usage_error "Unknown command: $command_name"
+        ;;
+esac
+
+while (( $# > 0 ))
+do
+    case $1 in
+        --level)
+            (( $# >= 2 )) ||
+                usage_error "Missing severity"
+
+            level=$2
+            shift 2
+            ;;
+
+        --service)
+            (( $# >= 2 )) ||
+                usage_error "Missing service"
+
+            service=$2
+            shift 2
+            ;;
+
+        --event)
+            (( $# >= 2 )) ||
+                usage_error "Missing event"
+
+            event=$2
+            shift 2
+            ;;
+
+        --from)
+            (( $# >= 2 )) ||
+                usage_error "Missing start timestamp"
+
+            from=$(parse_timestamp "$2") ||
+                usage_error "Invalid start timestamp"
+
+            shift 2
+            ;;
+
+        --to)
+            (( $# >= 2 )) ||
+                usage_error "Missing end timestamp"
+
+            to=$(parse_timestamp "$2") ||
+                usage_error "Invalid end timestamp"
+
+            shift 2
+            ;;
+
+        --config)
+            (( $# >= 2 )) ||
+                usage_error "Missing configuration file"
+
+            config=$2
+            shift 2
+            ;;
+
+        --allow-invalid)
+            allow_invalid=1
+            shift
+            ;;
+
+        --format)
+            (( $# >= 2 )) ||
+                usage_error "Missing output format"
+
+            format=$2
+            shift 2
+            ;;
+
+        --help)
+            show_help
+            exit "$EXIT_OK"
+            ;;
+
+        --)
+            shift
+            files+=("$@")
+            break
+            ;;
+
+        -*)
+            usage_error "Unknown option: $1"
+            ;;
+
+        *)
+            files+=("$1")
+            shift
+            ;;
+    esac
+done
+
+(( ${#files[@]} > 0 )) ||
+    usage_error "At least one input file is required"
+
+case $level in
+    ""|DEBUG|INFO|WARN|ERROR|FATAL)
+        ;;
+    *)
+        usage_error "Unsupported severity"
+        ;;
+esac
+
+for identifier in "$service" "$event"
+do
+    if [[ -n $identifier &&
+          ! $identifier =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+
+        usage_error "Invalid filter identifier"
+    fi
+done
+
+case $format in
+    json|text)
+        ;;
+    *)
+        usage_error "Unsupported output format"
+        ;;
+esac
+
+if [[ $format == text && $command_name != report ]]; then
+    usage_error "Text format is supported only by report"
+fi
+
+if [[ $from != null && $to != null ]]; then
+    (( from < to )) ||
+        usage_error "Start must precede end"
+fi
+
+if [[ $command_name == validate ]]; then
+    if [[ -n $level || -n $service || -n $event ||
+          $from != null || $to != null ]]; then
+
+        usage_error "Validation operates on complete input files"
+    fi
+fi
+
+require_dependencies || exit "$?"
+
+validate_thresholds "$config" || exit "$?"
+
+WORK_DIR=$(mktemp -d) ||
+    exit "$EXIT_INTERNAL"
+
+readonly WORK_DIR
+
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+envelopes="$WORK_DIR/envelopes.jsonl"
+validation="$WORK_DIR/validation.json"
+normalized="$WORK_DIR/normalized.jsonl"
+selected="$WORK_DIR/selected.jsonl"
+result="$WORK_DIR/result.json"
+
+ingest_logs "$envelopes" "${files[@]}" ||
+    exit "$?"
+
+build_validation_report "$envelopes" \
+    > "$validation" ||
+    exit "$EXIT_INTERNAL"
+
+rejected=$(
+    jq -er '.rejected_records' "$validation"
+) || exit "$EXIT_INTERNAL"
+
+if [[ $command_name == validate ]]; then
+    cat -- "$validation" ||
+        exit "$EXIT_INTERNAL"
+
+    if (( rejected > 0 )); then
+        exit "$EXIT_INVALID"
+    fi
+
+    exit "$EXIT_OK"
+fi
+
+if (( rejected > 0 )); then
+    diagnostic WARN \
+        "Rejected records: $rejected"
+
+    if (( allow_invalid == 0 )); then
+        diagnostic ERROR \
+            "Analysis refused; run validate for details"
+
+        exit "$EXIT_INVALID"
+    fi
+fi
+
+extract_valid_records "$envelopes" \
+    > "$normalized" ||
+    exit "$EXIT_INTERNAL"
+
+jq -c \
+    --arg level "$level" \
+    --arg service "$service" \
+    --arg event "$event" \
+    --argjson from "$from" \
+    --argjson to "$to" \
+    -f "$APP_ROOT/lib/filter.jq" \
+    "$normalized" > "$selected" ||
+    exit "$EXIT_INTERNAL"
+
+if [[ $command_name == filter ]]; then
+    cat -- "$selected" ||
+        exit "$EXIT_INTERNAL"
+
+    exit "$EXIT_OK"
+fi
+
+jq -s \
+    --arg mode "$command_name" \
+    --arg request_id "$request_id" \
+    --slurpfile thresholds "$config" \
+    -f "$APP_ROOT/lib/analysis.jq" \
+    "$selected" > "$result" ||
+    exit "$EXIT_INTERNAL"
+
+if [[ $command_name == report ]]; then
+    jq \
+        --slurpfile validation "$validation" \
+        '. + {
+            ingestion: $validation[0],
+            completeness: (
+                if $validation[0].rejected_records == 0
+                then "complete"
+                else "partial"
+                end
+            )
+        }' "$result" > "$WORK_DIR/report.json" ||
+        exit "$EXIT_INTERNAL"
+
+    result="$WORK_DIR/report.json"
+fi
+
+if [[ $format == text ]]; then
+    jq -r '
+        "APPLICATION LOG ANALYSIS REPORT",
+        "================================",
+        "",
+        "Input completeness: \(.completeness)",
+        "Valid input records: \(.ingestion.valid_records)",
+        "Rejected input records: \(.ingestion.rejected_records)",
+        "",
+        "Selected events: \(.analysis.total_events)",
+        "Error events: \(.analysis.error_events)",
+        "Completed requests: \(.analysis.requests.completed)",
+        "Failed requests: \(.analysis.requests.failed)",
+        "Failure rate (%): \(.analysis.requests.failure_rate_percent // "N/A")",
+        "P95 latency (ms): \(.analysis.latency.p95_ms // "N/A")",
+        "",
+        "ERRORS BY SERVICE",
+        (
+            .errors.by_service[] |
+            "  \(.name): \(.count)"
+        ),
+        "",
+        "OPERATIONAL ALERTS",
+        (
+            if .detection.alert_count == 0 then
+                "  No configured thresholds exceeded"
+            else
+                .detection.alerts[] |
+                "  \(.type): observed=\(.observed) threshold=\(.threshold) \(.unit)"
+            end
+        )
+    ' "$result" ||
+        exit "$EXIT_INTERNAL"
+else
+    cat -- "$result" ||
+        exit "$EXIT_INTERNAL"
+fi
+
+if [[ $command_name == detect ]]; then
+    alerts=$(jq -er '.alert_count' "$result") ||
+        exit "$EXIT_INTERNAL"
+
+    if (( alerts > 0 )); then
+        exit "$EXIT_ALERT"
+    fi
+fi
+
+exit "$EXIT_OK"

@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 2) )); then
+
+    printf 'Bash 5.2 or later is required\n' >&2
+    exit 3
+fi
+
+umask 077
+
+script_path=$(readlink -f -- "${BASH_SOURCE[0]}") ||
+    exit 3
+
+APP_ROOT=$(dirname -- "$(dirname -- "$script_path")") ||
+    exit 3
+
+readonly APP_ROOT
+readonly SOURCE_DIR="$APP_ROOT/source/inventory-service"
+readonly REPOSITORY="$APP_ROOT/repository"
+readonly RECOVERY="$APP_ROOT/recovery"
+readonly EVIDENCE="$APP_ROOT/evidence"
+readonly CONFIG_FILE="$APP_ROOT/config/backup.conf"
+readonly LOG_FILE="$APP_ROOT/logs/backupctl.log"
+
+show_help() {
+    cat <<'EOF'
+backupctl — Backup and Recovery Verification System
+
+USAGE:
+    backupctl COMMAND [ARGUMENTS]
+
+COMMANDS:
+    create
+        Create and validate a backup.
+
+    list
+        List completed backup identifiers.
+
+    verify BACKUP_ID
+        Verify backup artifact integrity.
+
+    restore BACKUP_ID DESTINATION
+        Restore into a new directory under recovery/.
+
+    drill BACKUP_ID
+        Perform an isolated recovery verification exercise.
+
+    prune
+        Preview expired backup sets.
+
+    prune --apply
+        Remove eligible expired backup sets.
+
+    --help
+        Display this help.
+
+EXIT STATUSES:
+    0  Successful operation
+    1  Integrity or recovery validation failed
+    2  Invalid command-line usage
+    3  Required resource unavailable
+    4  Internal execution failure
+    5  Repository lock unavailable
+EOF
+}
+
+if [[ ${1-} == --help || ${1-} == -h ]]; then
+    show_help
+    exit 0
+fi
+
+for directory in \
+    "$REPOSITORY" \
+    "$RECOVERY" \
+    "$EVIDENCE" \
+    "$APP_ROOT/logs"
+do
+    if [[ ! -d $directory ||
+          -L $directory ||
+          ! -w $directory ]]; then
+
+        printf 'Invalid operational directory: %s\n' \
+            "$directory" >&2
+
+        exit 3
+    fi
+done
+
+for component in \
+    common \
+    manifest \
+    backup \
+    verify \
+    restore \
+    retention
+do
+    if ! source "$APP_ROOT/lib/$component.sh"; then
+        printf 'Cannot load module: %s\n' "$component" >&2
+        exit 3
+    fi
+done
+
+require_dependencies || exit "$?"
+load_config || exit "$?"
+
+if (( $# == 0 )); then
+    show_help >&2
+    exit "$EXIT_USAGE"
+fi
+
+command_name=$1
+shift
+
+case $command_name in
+    create|list)
+        (( $# == 0 )) || exit "$EXIT_USAGE"
+        ;;
+
+    verify|drill)
+        (( $# == 1 )) || exit "$EXIT_USAGE"
+        ;;
+
+    restore)
+        (( $# == 2 )) || exit "$EXIT_USAGE"
+        ;;
+
+    prune)
+        if (( $# > 1 )); then
+            exit "$EXIT_USAGE"
+        fi
+
+        if (( $# == 1 )) && [[ $1 != --apply ]]; then
+            exit "$EXIT_USAGE"
+        fi
+        ;;
+
+    *)
+        fail "$EXIT_USAGE" \
+            "Unknown command: $command_name"
+
+        exit "$?"
+        ;;
+esac
+
+acquire_repository_lock || exit "$?"
+
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+case $command_name in
+    create)
+        create_backup
+        ;;
+
+    list)
+        backup_inventory | LC_ALL=C sort
+        ;;
+
+    verify)
+        verify_backup "$1" &&
+            printf 'VERIFIED %s\n' "$1"
+        ;;
+
+    restore)
+        restore_backup "$1" "$2"
+        ;;
+
+    drill)
+        recovery_drill "$1"
+        ;;
+
+    prune)
+        if [[ ${1-} == --apply ]]; then
+            prune_backups 1
+        else
+            prune_backups 0
+        fi
+        ;;
+esac
+
+status=$?
+
+exit "$status"

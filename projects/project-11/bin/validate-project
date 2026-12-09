@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+
+PROJECT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 3
+
+cd -- "$PROJECT" || exit 3
+
+for dependency in bash shellcheck bats jq timeout
+do
+    command -v "$dependency" >/dev/null 2>&1 || {
+        printf 'Missing dependency: %s\n' \
+            "$dependency" >&2
+        exit 3
+    }
+done
+
+printf '\nGATE 1 — Bash syntax validation\n'
+
+for file in \
+    bin/testctl \
+    bin/validate-project \
+    lib/*.sh \
+    subjects/*.sh \
+    tests/cases/*.test.sh \
+    tests/verify-framework.sh
+do
+    bash -n "$file" || exit 1
+done
+
+printf '\nGATE 2 — Static analysis of applications and controller\n'
+
+shellcheck \
+    subjects/capacity.sh \
+    subjects/service-probe.sh \
+    bin/testctl \
+    bin/validate-project \
+    tests/verify-framework.sh ||
+    exit 1
+
+printf '\nGATE 3 — Application regression tests\n'
+
+./bin/testctl run tests/cases --timeout 15 ||
+    exit 1
+
+printf '\nGATE 4 — Framework verification\n'
+
+./tests/verify-framework.sh ||
+    exit 1
+
+printf '\nGATE 5 — Bats integration tests\n'
+
+bats tests/bats ||
+    exit 1
+
+printf '\nALL CONFIGURED VALIDATION GATES PASSED\n'

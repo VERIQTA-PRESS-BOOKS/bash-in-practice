@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "status-124",
+      "command": ["bash", "-c", "exit 124"],
+      "timeout_seconds": 30
+    }
+  ]
+}

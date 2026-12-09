@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+PROJECT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 5
+
+REPORT_ROOT="$PROJECT/reports/scheduled"
+
+mkdir -p -- "$REPORT_ROOT" ||
+    exit 5
+
+RUN_DIR=$(
+    mktemp -d "$REPORT_ROOT/run.XXXXXXXX"
+) || exit 5
+
+"$PROJECT/bin/healthctl" assess \
+    --config "$PROJECT/config/default.json" \
+    --format json \
+    > "$RUN_DIR/report.json.tmp" \
+    2> "$RUN_DIR/stderr.log"
+
+status=$?
+
+printf '%s\n' "$status" \
+    > "$RUN_DIR/exit-status" ||
+    exit 5
+
+if (( status <= 3 )) &&
+   jq -e '
+       .schema_version == 1 and
+       (.results | type == "array")
+   ' "$RUN_DIR/report.json.tmp" >/dev/null
+then
+    mv -- \
+        "$RUN_DIR/report.json.tmp" \
+        "$RUN_DIR/report.json" ||
+        exit 5
+else
+    printf 'Assessment report unavailable: %s\n' \
+        "$RUN_DIR" >&2
+
+    if (( status <= 3 )); then
+        exit 5
+    fi
+
+    exit "$status"
+fi
+
+printf 'Assessment evidence: %s\n' "$RUN_DIR"
+
+exit "$status"

@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "allow_loopback_http": true,
+  "defaults": {
+    "connect_timeout_seconds": 1,
+    "request_timeout_seconds": 3,
+    "warning_latency_ms": 500,
+    "critical_latency_ms": 2500,
+    "max_attempts": 2,
+    "retry_delay_seconds": 1,
+    "max_retry_delay_seconds": 3,
+    "max_body_bytes": 65536
+  },
+  "endpoints": [
+    {
+      "id": "inventory",
+      "url": "http://127.0.0.1:8080/healthy",
+      "expected_http_status": 200,
+      "expected_health": "healthy",
+      "auth_env": null
+    },
+    {
+      "id": "orders",
+      "url": "http://127.0.0.1:8080/unhealthy",
+      "expected_http_status": 200,
+      "expected_health": "healthy",
+      "auth_env": null
+    },
+    {
+      "id": "catalog",
+      "url": "http://127.0.0.1:8080/slow",
+      "expected_http_status": 200,
+      "expected_health": "healthy",
+      "auth_env": null
+    },
+    {
+      "id": "authentication",
+      "url": "http://127.0.0.1:8080/protected",
+      "expected_http_status": 200,
+      "expected_health": "healthy",
+      "auth_env": "APIMON_LAB_TOKEN"
+    },
+    {
+      "id": "payment",
+      "url": "http://127.0.0.1:8080/unavailable",
+      "expected_http_status": 200,
+      "expected_health": "healthy",
+      "auth_env": null
+    },
+    {
+      "id": "rate-limited",
+      "url": "http://127.0.0.1:8080/rate-limited",
+      "expected_http_status": 200,
+      "expected_health": "healthy",
+      "auth_env": null
+    },
+    {
+      "id": "response-validation",
+      "url": "http://127.0.0.1:8080/invalid-json",
+      "expected_http_status": 200,
+      "expected_health": "healthy",
+      "auth_env": null
+    }
+  ]
+}

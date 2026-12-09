@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "literal",
+      "command": [
+        "printf",
+        "%s\n",
+        "$(touch unexpected-file)",
+        "value with spaces",
+        ""
+      ],
+      "timeout_seconds": 5
+    }
+  ]
+}

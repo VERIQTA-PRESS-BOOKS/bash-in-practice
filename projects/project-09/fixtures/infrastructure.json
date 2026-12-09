@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "operating-system",
+      "command": ["uname", "-a"],
+      "timeout_seconds": 5
+    },
+    {
+      "id": "filesystem",
+      "command": ["df", "-h", "/"],
+      "timeout_seconds": 5
+    },
+    {
+      "id": "memory",
+      "command": ["free", "-h"],
+      "timeout_seconds": 5
+    },
+    {
+      "id": "uptime",
+      "command": ["uptime"],
+      "timeout_seconds": 5
+    },
+    {
+      "id": "processes",
+      "command": [
+        "ps", "-eo", "pid,ppid,comm"
+      ],
+      "timeout_seconds": 5
+    },
+    {
+      "id": "configuration",
+      "command": [
+        "jq", "-e",
+        ".enabled == true and (.port > 0)",
+        "experiments/application-config.json"
+      ],
+      "timeout_seconds": 5
+    },
+    {
+      "id": "configuration-integrity",
+      "command": [
+        "sha256sum",
+        "experiments/application-config.json"
+      ],
+      "timeout_seconds": 5
+    }
+  ]
+}

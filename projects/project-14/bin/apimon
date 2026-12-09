@@ -1,0 +1,388 @@
+#!/usr/bin/env bash
+
+set -u
+set -o pipefail
+
+umask 077
+
+APP_ROOT=$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 5
+
+source "$APP_ROOT/lib/common.sh" || exit 5
+source "$APP_ROOT/lib/validation.sh" || exit 5
+source "$APP_ROOT/lib/request.sh" || exit 5
+source "$APP_ROOT/lib/assessment.sh" || exit 5
+source "$APP_ROOT/lib/worker.sh" || exit 5
+source "$APP_ROOT/lib/controller.sh" || exit 5
+source "$APP_ROOT/lib/report.sh" || exit 5
+
+DEFAULT_CONFIG="$APP_ROOT/config/endpoints.json"
+REPORT_ROOT="$APP_ROOT/reports"
+
+show_help() {
+    cat <<'EOF'
+apimon - API health monitoring application
+
+Usage:
+
+  apimon validate [CONFIG]
+
+  apimon check ENDPOINT_ID [CONFIG]
+
+  apimon run [OPTIONS]
+
+  apimon report REPORT_FILE [OPTIONS]
+
+  apimon --help
+
+  apimon --version
+
+Run options:
+
+  --config FILE
+  --jobs NUMBER
+  --format text|json
+
+Report options:
+
+  --format text|json
+
+Exit statuses:
+
+  0    Healthy or command successful
+  1    Degraded
+  2    Unhealthy
+  3    Unknown or incomplete
+  4    Invalid configuration or usage
+  5    Internal monitoring failure
+  130  Interrupted
+  143  Terminated
+EOF
+}
+
+command_validate() {
+    if (( $# > 1 )); then
+        return "$EXIT_USAGE"
+    fi
+
+    local config_file=${1:-"$DEFAULT_CONFIG"}
+
+    validate_configuration "$config_file" ||
+        return "$?"
+
+    printf 'Configuration valid\n'
+}
+
+command_check() {
+    if (( $# < 1 || $# > 2 )); then
+        error_message \
+            "Usage: apimon check ENDPOINT_ID [CONFIG]"
+
+        return "$EXIT_USAGE"
+    fi
+
+    local endpoint_id=$1
+    local config_file=${2:-"$DEFAULT_CONFIG"}
+
+    local run_dir endpoint defaults
+    local result_file state
+
+    validate_configuration "$config_file" ||
+        return "$?"
+
+    prepare_report_root "$REPORT_ROOT" ||
+        return "$EXIT_INTERNAL"
+
+    run_dir=$(
+        mktemp -d "$REPORT_ROOT/check.XXXXXXXX"
+    ) || return "$EXIT_INTERNAL"
+
+    cp -- "$config_file" "$run_dir/config.json" ||
+        return "$EXIT_INTERNAL"
+
+    validate_configuration "$run_dir/config.json" ||
+        return "$?"
+
+    endpoint=$(
+        jq -ce \
+            --arg id "$endpoint_id" \
+            '.endpoints[] |
+                select(.id == $id)' \
+            "$run_dir/config.json"
+    ) || {
+        error_message \
+            "Unknown endpoint: $endpoint_id"
+
+        return "$EXIT_USAGE"
+    }
+
+    defaults=$(
+        jq -ce '.defaults' "$run_dir/config.json"
+    ) || return "$EXIT_INTERNAL"
+
+    monitor_endpoint \
+        "$endpoint" \
+        "$defaults" \
+        "$run_dir/$endpoint_id" ||
+        return "$EXIT_INTERNAL"
+
+    result_file="$run_dir/$endpoint_id/result.json"
+
+    validate_worker_result \
+        "$result_file" "$endpoint_id" ||
+        return "$EXIT_INTERNAL"
+
+    jq . "$result_file" ||
+        return "$EXIT_INTERNAL"
+
+    state=$(
+        jq -er '.state' "$result_file"
+    ) || return "$EXIT_INTERNAL"
+
+    printf 'Evidence directory: %s\n' \
+        "$run_dir" >&2
+
+    state_to_exit_status "$state"
+}
+
+command_run() {
+    local config_file="$DEFAULT_CONFIG"
+    local jobs=3
+    local format="text"
+
+    local run_dir started_at finished_at
+    local overall
+
+    while (( $# > 0 ))
+    do
+        case "$1" in
+
+            --config)
+                (( $# >= 2 )) ||
+                    return "$EXIT_USAGE"
+
+                config_file=$2
+                shift 2
+                ;;
+
+            --jobs)
+                (( $# >= 2 )) ||
+                    return "$EXIT_USAGE"
+
+                jobs=$2
+                shift 2
+                ;;
+
+            --format)
+                (( $# >= 2 )) ||
+                    return "$EXIT_USAGE"
+
+                format=$2
+                shift 2
+                ;;
+
+            --help|-h)
+                show_help
+                return 0
+                ;;
+
+            *)
+                error_message \
+                    "Unknown run option: $1"
+
+                return "$EXIT_USAGE"
+                ;;
+        esac
+    done
+
+    if ! validate_concurrency "$jobs"; then
+        error_message \
+            "Concurrency must be between 1 and 16"
+
+        return "$EXIT_USAGE"
+    fi
+
+    case "$format" in
+        text|json)
+            ;;
+        *)
+            error_message "Unsupported report format"
+            return "$EXIT_USAGE"
+            ;;
+    esac
+
+    validate_configuration "$config_file" ||
+        return "$?"
+
+    prepare_report_root "$REPORT_ROOT" ||
+        return "$EXIT_INTERNAL"
+
+    run_dir=$(
+        mktemp -d "$REPORT_ROOT/run.XXXXXXXX"
+    ) || return "$EXIT_INTERNAL"
+
+    cp -- "$config_file" "$run_dir/config.json" ||
+        return "$EXIT_INTERNAL"
+
+    validate_configuration "$run_dir/config.json" ||
+        return "$?"
+
+    started_at=$(utc_timestamp) ||
+        return "$EXIT_INTERNAL"
+
+    printf '%s\n' "$started_at" \
+        > "$run_dir/started-at" ||
+        return "$EXIT_INTERNAL"
+
+    run_monitoring \
+        "$run_dir/config.json" \
+        "$jobs" \
+        "$run_dir" ||
+        return "$EXIT_INTERNAL"
+
+    collect_endpoint_results \
+        "$run_dir/config.json" \
+        "$run_dir" ||
+        return "$EXIT_INTERNAL"
+
+    finished_at=$(utc_timestamp) ||
+        return "$EXIT_INTERNAL"
+
+    generate_report \
+        "$run_dir" \
+        "$started_at" \
+        "$finished_at" \
+        "$jobs" ||
+        return "$EXIT_INTERNAL"
+
+    validate_report "$run_dir/report.json" ||
+        return "$EXIT_INTERNAL"
+
+    publish_latest_report \
+        "$REPORT_ROOT" \
+        "$run_dir" ||
+        return "$EXIT_INTERNAL"
+
+    case "$format" in
+
+        json)
+            jq . "$run_dir/report.json" ||
+                return "$EXIT_INTERNAL"
+            ;;
+
+        text)
+            render_text_report \
+                "$run_dir/report.json" ||
+                return "$EXIT_INTERNAL"
+            ;;
+    esac
+
+    printf 'Evidence directory: %s\n' \
+        "$run_dir" >&2
+
+    overall=$(
+        jq -er '.overall' "$run_dir/report.json"
+    ) || return "$EXIT_INTERNAL"
+
+    state_to_exit_status "$overall"
+}
+
+command_report() {
+    if (( $# < 1 )); then
+        return "$EXIT_USAGE"
+    fi
+
+    local report_file=$1
+    local format="text"
+
+    shift
+
+    while (( $# > 0 ))
+    do
+        case "$1" in
+
+            --format)
+                (( $# >= 2 )) ||
+                    return "$EXIT_USAGE"
+
+                format=$2
+                shift 2
+                ;;
+
+            *)
+                return "$EXIT_USAGE"
+                ;;
+        esac
+    done
+
+    validate_report "$report_file" || {
+        error_message "Invalid report document"
+        return "$EXIT_USAGE"
+    }
+
+    case "$format" in
+
+        text)
+            render_text_report "$report_file"
+            ;;
+
+        json)
+            jq . "$report_file"
+            ;;
+
+        *)
+            return "$EXIT_USAGE"
+            ;;
+    esac
+}
+
+command=${1:-}
+
+if (( $# > 0 )); then
+    shift
+fi
+
+case "$command" in
+
+    --help|-h)
+        show_help
+        exit 0
+        ;;
+
+    --version)
+        printf 'apimon %s\n' "$APIMON_VERSION"
+        exit 0
+        ;;
+
+    validate|check|run|report)
+        require_dependencies || exit "$?"
+        ;;
+
+    *)
+        show_help >&2
+        exit "$EXIT_USAGE"
+        ;;
+esac
+
+case "$command" in
+
+    validate)
+        command_validate "$@"
+        ;;
+
+    check)
+        command_check "$@"
+        ;;
+
+    run)
+        command_run "$@"
+        ;;
+
+    report)
+        command_report "$@"
+        ;;
+esac
+
+exit "$?"

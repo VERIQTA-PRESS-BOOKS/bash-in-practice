@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "policy_id": "production-standard",
+  "rules": [
+    {
+      "id": "APP-001",
+      "type": "file_exists",
+      "path": "etc/application.json",
+      "severity": "critical"
+    },
+    {
+      "id": "APP-002",
+      "type": "json_equals",
+      "path": "etc/application.json",
+      "key": ["environment"],
+      "expected": "production",
+      "severity": "high"
+    },
+    {
+      "id": "APP-003",
+      "type": "json_equals",
+      "path": "etc/application.json",
+      "key": ["debug"],
+      "expected": false,
+      "severity": "high"
+    },
+    {
+      "id": "APP-004",
+      "type": "json_equals",
+      "path": "etc/application.json",
+      "key": ["tls_enabled"],
+      "expected": true,
+      "severity": "critical"
+    },
+    {
+      "id": "APP-005",
+      "type": "json_equals",
+      "path": "etc/application.json",
+      "key": ["port"],
+      "expected": 8443,
+      "severity": "medium"
+    },
+    {
+      "id": "APP-006",
+      "type": "json_range",
+      "path": "etc/application.json",
+      "key": ["request_timeout"],
+      "minimum": 10,
+      "maximum": 60,
+      "severity": "medium"
+    },
+    {
+      "id": "APP-007",
+      "type": "file_mode",
+      "path": "etc/application.json",
+      "expected": "0640",
+      "severity": "high"
+    },
+    {
+      "id": "APP-008",
+      "type": "json_equals",
+      "path": "etc/application.json",
+      "key": ["log_level"],
+      "expected": "info",
+      "severity": "low"
+    },
+    {
+      "id": "SVC-001",
+      "type": "file_exists",
+      "path": "etc/service.conf",
+      "severity": "high"
+    },
+    {
+      "id": "SVC-002",
+      "type": "file_mode",
+      "path": "etc/service.conf",
+      "expected": "0644",
+      "severity": "medium"
+    },
+    {
+      "id": "SEC-001",
+      "type": "file_exists",
+      "path": "security/credentials.conf",
+      "severity": "critical"
+    },
+    {
+      "id": "SEC-002",
+      "type": "file_mode",
+      "path": "security/credentials.conf",
+      "expected": "0600",
+      "severity": "critical"
+    }
+  ]
+}

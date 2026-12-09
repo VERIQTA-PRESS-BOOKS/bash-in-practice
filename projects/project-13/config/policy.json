@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "allowed_os_ids": [
+    "ubuntu",
+    "debian"
+  ],
+  "minimum_logical_cpus": 1,
+  "minimum_memory_mib": 1024,
+  "maximum_root_usage_percent": 85,
+  "required_services": [
+    "ssh.service"
+  ]
+}

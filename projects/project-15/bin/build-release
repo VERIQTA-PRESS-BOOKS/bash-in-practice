@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+umask 077
+
+ROOT=$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+)
+
+if (( $# != 2 )); then
+    printf 'Usage: build-release VERSION MODE\n' >&2
+    exit 2
+fi
+
+version=$1
+mode=$2
+
+if [[ ! $version =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]; then
+    printf 'Invalid release version\n' >&2
+    exit 2
+fi
+
+case "$mode" in
+    healthy|not_ready|wrong_version|\
+    functional_failure|startup_failure)
+        ;;
+    *)
+        printf 'Invalid application mode\n' >&2
+        exit 2
+        ;;
+esac
+
+mkdir -p -- "$ROOT/artifacts"
+
+archive="$ROOT/artifacts/release-$version.tar.gz"
+
+if [[ -e $archive || -L $archive ]]; then
+    printf 'Artifact already exists: %s\n' "$archive" >&2
+    exit 1
+fi
+
+stage=$(mktemp -d)
+
+temporary_archive=$(
+    mktemp "$ROOT/artifacts/.release.XXXXXXXX"
+)
+
+cleanup() {
+    rm -rf -- "$stage"
+    rm -f -- "$temporary_archive"
+}
+
+trap cleanup EXIT
+
+cp -- "$ROOT/application/server.py" "$stage/server.py"
+
+python3 -m py_compile "$stage/server.py"
+
+rm -rf -- "$stage/__pycache__"
+
+jq -n \
+    --arg version "$version" \
+    --arg mode "$mode" \
+    '{
+        version: $version,
+        mode: $mode
+    }' > "$stage/app.json"
+
+server_digest=$(
+    sha256sum < "$stage/server.py"
+)
+
+server_digest=${server_digest%% *}
+
+config_digest=$(
+    sha256sum < "$stage/app.json"
+)
+
+config_digest=${config_digest%% *}
+
+jq -n \
+    --arg version "$version" \
+    --arg server "$server_digest" \
+    --arg config "$config_digest" \
+    '{
+        schema_version: 1,
+        version: $version,
+        files: {
+            "server.py": $server,
+            "app.json": $config
+        }
+    }' > "$stage/manifest.json"
+
+tar -czf "$temporary_archive" \
+    -C "$stage" \
+    server.py \
+    app.json \
+    manifest.json
+
+ln -T -- "$temporary_archive" "$archive"
+
+digest=$(sha256sum < "$archive")
+digest=${digest%% *}
+
+printf '%s\n' "$digest" > "$archive.sha256"
+
+printf 'Artifact: %s\n' "$archive"
+printf 'SHA-256:  %s\n' "$digest"

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "port": 18080,
+  "connect_timeout_seconds": 1,
+  "request_timeout_seconds": 2,
+  "verification_attempts": 8,
+  "verification_interval_seconds": 1,
+  "required_consecutive_successes": 3,
+  "shutdown_timeout_seconds": 5,
+  "maximum_artifact_bytes": 1048576,
+  "maximum_file_bytes": 262144
+}

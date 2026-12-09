@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "long-task-a",
+      "command": ["sleep", "60"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "long-task-b",
+      "command": ["sleep", "60"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "pending-task",
+      "command": ["printf", "%s\n", "Pending task"],
+      "timeout_seconds": 10
+    }
+  ]
+}

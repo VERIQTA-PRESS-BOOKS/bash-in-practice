@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "slow-dependency",
+      "command": ["sleep", "15"],
+      "timeout_seconds": 2
+    },
+    {
+      "id": "quick-check",
+      "command": ["printf", "%s\n", "Check completed"],
+      "timeout_seconds": 5
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+
+umask 077
+
+root=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 3
+
+if (( $# == 0 )); then
+    printf 'Usage: %s FILE...\n' "$0" >&2
+    exit 2
+fi
+
+mkdir -p "$root/reports" || exit 3
+
+temporary=$(
+    mktemp "$root/reports/.detection.XXXXXXXX"
+) || exit 4
+
+trap 'rm -f -- "$temporary"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+"$root/bin/logctl" detect "$@" > "$temporary"
+
+status=$?
+
+case $status in
+    0|5)
+        timestamp=$(date -u '+%Y%m%dT%H%M%SZ') ||
+            exit 4
+
+        suffix=${temporary##*.}
+
+        destination="$root/reports/detection-$timestamp-$suffix.json"
+
+        mv -nT -- "$temporary" "$destination" ||
+            exit 4
+
+        [[ ! -e $temporary ]] ||
+            exit 4
+
+        printf 'Detection report: %s\n' "$destination"
+
+        if (( status == 5 )); then
+            printf 'Operational threshold violation detected\n' >&2
+        else
+            printf 'No configured threshold violations detected\n'
+        fi
+
+        exit "$status"
+        ;;
+
+    *)
+        printf 'Log analysis failed: status=%s\n' \
+            "$status" >&2
+
+        exit "$status"
+        ;;
+esac

@@ -1,0 +1,24 @@
+name: Companion labs
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lab dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 jq curl shellcheck bats gawk file rsync
+      - name: Check the lab environment
+        run: bash scripts/check-environment.sh
+      - name: Run the chapter and project checks
+        run: bash scripts/verify-labs.sh

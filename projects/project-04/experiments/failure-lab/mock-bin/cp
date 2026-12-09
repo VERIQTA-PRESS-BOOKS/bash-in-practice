@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+
+printf 'Simulated copy failure\n' >&2
+exit 1

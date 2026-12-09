@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+umask 077
+
+ROOT=$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 4
+
+RUNTIME=${DEPLOY_RUNTIME:-"$ROOT/runtime"}
+REPORTS=${DEPLOY_REPORTS:-"$ROOT/reports"}
+POLICY=${DEPLOY_POLICY:-"$ROOT/config/deployment.json"}
+
+RELEASES="$RUNTIME/releases"
+STATE="$RUNTIME/state"
+LOGS="$RUNTIME/logs"
+
+STAGING_DIR=
+CANDIDATE_VERSION=
+
+# shellcheck source=../lib/common.sh
+source "$ROOT/lib/common.sh" || exit 4
+
+# shellcheck source=../lib/artifact.sh
+source "$ROOT/lib/artifact.sh" || exit 4
+
+# shellcheck source=../lib/service.sh
+source "$ROOT/lib/service.sh" || exit 4
+
+# shellcheck source=../lib/verification.sh
+source "$ROOT/lib/verification.sh" || exit 4
+
+# shellcheck source=../lib/deployment.sh
+source "$ROOT/lib/deployment.sh" || exit 4
+
+usage() {
+
+    cat <<'EOF'
+deployctl 1.0.0
+
+Usage:
+  deployctl deploy ARTIFACT SHA256
+  deployctl verify
+  deployctl status
+  deployctl rollback
+  deployctl history
+  deployctl stop
+  deployctl --help
+  deployctl --version
+
+Environment:
+  DEPLOY_RUNTIME
+  DEPLOY_REPORTS
+  DEPLOY_POLICY
+
+Use only trusted deployment artifacts and
+an isolated laboratory workspace.
+EOF
+}
+
+cleanup() {
+
+    if [[ -n $STAGING_DIR &&
+          $STAGING_DIR == "$RELEASES"/.stage.* ]]; then
+        rm -rf -- "$STAGING_DIR"
+    fi
+}
+
+trap cleanup EXIT
+
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if (( $# == 0 )); then
+    usage >&2
+    exit "$EXIT_USAGE"
+fi
+
+command_name=$1
+shift
+
+case "$command_name" in
+
+    --help)
+        usage
+        exit 0
+        ;;
+
+    --version)
+        printf 'deployctl 1.0.0\n'
+        exit 0
+        ;;
+
+    deploy)
+        (( $# == 2 )) || exit "$EXIT_USAGE"
+        ;;
+
+    verify|status|rollback|history|stop)
+        (( $# == 0 )) || exit "$EXIT_USAGE"
+        ;;
+
+    *)
+        error "Unknown command: $command_name"
+        exit "$EXIT_USAGE"
+        ;;
+esac
+
+require_dependencies || exit $?
+
+load_policy || exit $?
+
+mkdir -p -- \
+    "$RELEASES" \
+    "$STATE" \
+    "$LOGS" \
+    "$REPORTS" ||
+    exit "$EXIT_INTERNAL"
+
+exec 9>"$STATE/deployment.lock" ||
+    exit "$EXIT_INTERNAL"
+
+if ! flock -n 9; then
+    error "Another deployment operation holds the lock"
+    exit "$EXIT_LOCKED"
+fi
+
+RUN_DIR=$(mktemp -d "$REPORTS/run.XXXXXXXX") ||
+    exit "$EXIT_INTERNAL"
+
+EVENT_FILE="$RUN_DIR/events.jsonl"
+
+: > "$EVENT_FILE" || exit "$EXIT_INTERNAL"
+
+case "$command_name" in
+
+    deploy)
+        deploy_release "$1" "$2"
+        exit $?
+        ;;
+
+    verify)
+
+        version=$(current_version) ||
+            exit "$EXIT_RESOURCE"
+
+        if verify_release "$version"; then
+
+            finish_report VERIFIED 0 "$version" "" ||
+                exit "$EXIT_INTERNAL"
+
+            exit 0
+        fi
+
+        finish_report \
+            VERIFICATION_FAILED \
+            "$EXIT_REJECTED" \
+            "$version" "" ||
+            exit "$EXIT_INTERNAL"
+
+        exit "$EXIT_REJECTED"
+        ;;
+
+    status)
+
+        version=$(current_version) || version=
+
+        running=false
+        pending=false
+
+        if managed_process_alive; then
+            running=true
+        fi
+
+        if [[ -e "$STATE/transaction.json" ]]; then
+            pending=true
+        fi
+
+        jq -n \
+            --arg version "$version" \
+            --argjson running "$running" \
+            --argjson pending "$pending" '
+            {
+                active_pointer: (
+                    if $version == ""
+                    then null else $version end
+                ),
+                managed_process_running: $running,
+                unresolved_transaction: $pending
+            }
+        '
+
+        exit $?
+        ;;
+
+    rollback)
+        manual_rollback
+        exit $?
+        ;;
+
+    history)
+
+        shopt -s nullglob
+
+        for report in "$REPORTS"/run.*/report.json; do
+            jq -c . "$report" ||
+                exit "$EXIT_INTERNAL"
+        done
+
+        exit 0
+        ;;
+
+    stop)
+
+        stop_service ||
+            exit "$EXIT_INTERNAL"
+
+        event STOPPED "Managed application stopped" ||
+            exit "$EXIT_INTERNAL"
+
+        exit 0
+        ;;
+esac

@@ -1,0 +1,399 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+export LC_ALL=C
+export TZ=UTC
+
+PROJECT_ROOT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 4
+
+readonly PROJECT_ROOT
+
+source "$PROJECT_ROOT/lib/common.sh" ||
+    exit 4
+
+show_help() {
+    cat <<'EOF'
+auditctl — Remote Server Inventory and Audit System
+
+USAGE:
+    auditctl validate [OPTIONS]
+    auditctl run [OPTIONS]
+    auditctl report FILE
+    auditctl --help
+    auditctl --version
+
+OPTIONS:
+    --inventory FILE    Server inventory
+    --policy FILE       Infrastructure audit policy
+    --jobs NUMBER       Concurrent workers: 1-16
+    --fixture DIR       Controlled fixture mode
+
+EXIT STATUSES:
+    0  Compliant and complete
+    1  Confirmed policy violation
+    2  Incomplete assessment
+    3  Invalid arguments or configuration
+    4  Controller execution failure
+
+Remote collection is read-only.
+EOF
+}
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 &&
+       BASH_VERSINFO[1] < 2) )); then
+
+    fatal 4 "Bash 5.2 or later required"
+fi
+
+case ${1-} in
+    --help|-h)
+        (( $# == 1 )) ||
+            fatal 3 "Unexpected help arguments"
+
+        show_help
+        exit 0
+        ;;
+
+    --version)
+        (( $# == 1 )) ||
+            fatal 3 "Unexpected version arguments"
+
+        printf 'auditctl 1.0.0\n'
+        exit 0
+        ;;
+
+    validate|run|report)
+        ACTION=$1
+        shift
+        ;;
+
+    *)
+        fatal 3 "Expected validate, run or report"
+        ;;
+esac
+
+require_dependency jq
+
+for module in \
+    validation transport evaluation worker report
+do
+    source "$PROJECT_ROOT/lib/$module.sh" ||
+        fatal 4 "Cannot load module: $module"
+done
+
+if [[ $ACTION == report ]]; then
+    (( $# == 1 )) ||
+        fatal 3 "Expected one report file"
+
+    [[ -f $1 && -r $1 ]] ||
+        fatal 3 "Report unavailable"
+
+    valid_report "$1" ||
+        fatal 3 "Invalid report"
+
+    render_report "$1" ||
+        fatal 4 "Cannot render report"
+
+    exit 0
+fi
+
+INVENTORY="$PROJECT_ROOT/config/servers.json"
+POLICY="$PROJECT_ROOT/config/policy.json"
+IDENTITY_FILE="$PROJECT_ROOT/security/audit_ed25519"
+KNOWN_HOSTS="$PROJECT_ROOT/security/known_hosts"
+COLLECTOR="$PROJECT_ROOT/remote/collect-inventory.sh"
+
+JOBS=2
+MODE=live
+FIXTURE_ROOT=""
+
+declare -A seen_options=()
+
+while (( $# > 0 ))
+do
+    option=$1
+
+    case $option in
+        --inventory|--policy|--jobs|--fixture)
+            (( $# >= 2 )) ||
+                fatal 3 "Missing value for $option"
+
+            [[ -n $2 && $2 != --* ]] ||
+                fatal 3 "Invalid value for $option"
+
+            [[ ! ${seen_options[$option]+present} ]] ||
+                fatal 3 "Duplicate option: $option"
+
+            seen_options[$option]=1
+
+            case $option in
+                --inventory)
+                    INVENTORY=$2
+                    ;;
+                --policy)
+                    POLICY=$2
+                    ;;
+                --jobs)
+                    JOBS=$2
+                    ;;
+                --fixture)
+                    MODE=fixture
+                    FIXTURE_ROOT=$2
+                    ;;
+            esac
+
+            shift 2
+            ;;
+
+        *)
+            fatal 3 "Unknown option: $option"
+            ;;
+    esac
+done
+
+validate_jobs "$JOBS" ||
+    fatal 3 "Worker count must be between 1 and 16"
+
+validate_inventory "$INVENTORY" ||
+    fatal 3 "Invalid server inventory"
+
+validate_policy "$POLICY" ||
+    fatal 3 "Invalid audit policy"
+
+if [[ $ACTION == validate ]]; then
+    printf 'Inventory and policy validation successful\n'
+    exit 0
+fi
+
+for dependency in \
+    cp mv mkdir mktemp date rm cat ln
+do
+    require_dependency "$dependency"
+done
+
+if [[ $MODE == live ]]; then
+    require_dependency ssh
+    require_dependency timeout
+
+    [[ -f $IDENTITY_FILE &&
+       -r $IDENTITY_FILE ]] ||
+        fatal 3 "SSH identity file unavailable"
+
+    [[ -f $KNOWN_HOSTS &&
+       -r $KNOWN_HOSTS ]] ||
+        fatal 3 "Trusted host key file unavailable"
+
+    [[ -f $COLLECTOR &&
+       -r $COLLECTOR ]] ||
+        fatal 3 "Remote collector unavailable"
+else
+    [[ -d $FIXTURE_ROOT ]] ||
+        fatal 3 "Fixture directory unavailable"
+
+    FIXTURE_ROOT=$(
+        cd -P -- "$FIXTURE_ROOT" &&
+        pwd -P
+    ) || fatal 3 "Cannot resolve fixture directory"
+fi
+
+REPORT_ROOT="$PROJECT_ROOT/reports"
+
+mkdir -p -- "$REPORT_ROOT" ||
+    fatal 4 "Cannot prepare report directory"
+
+RUN_DIR=$(
+    mktemp -d "$REPORT_ROOT/run.XXXXXXXX"
+) || fatal 4 "Cannot allocate run directory"
+
+mkdir -- "$RUN_DIR/hosts" ||
+    fatal 4 "Cannot create host evidence directory"
+
+cp -- "$INVENTORY" "$RUN_DIR/inventory.json" ||
+    fatal 4 "Cannot preserve inventory"
+
+cp -- "$POLICY" "$RUN_DIR/policy.json" ||
+    fatal 4 "Cannot preserve policy"
+
+INVENTORY="$RUN_DIR/inventory.json"
+POLICY="$RUN_DIR/policy.json"
+
+validate_inventory "$INVENTORY" ||
+    fatal 3 "Inventory snapshot invalid"
+
+validate_policy "$POLICY" ||
+    fatal 3 "Policy snapshot invalid"
+
+declare -a pids=()
+declare -a records=()
+declare -a results=()
+
+interrupt_run() {
+    local status=$1
+    local pid
+
+    trap - INT TERM
+
+    for pid in "${pids[@]}"
+    do
+        kill -TERM "$pid" 2>/dev/null || :
+    done
+
+    for pid in "${pids[@]}"
+    do
+        wait "$pid" 2>/dev/null || :
+    done
+
+    diagnostic "Interrupted run preserved: $RUN_DIR"
+
+    exit "$status"
+}
+
+trap 'interrupt_run 130' INT
+trap 'interrupt_run 143' TERM
+
+jq -c '.servers[]' "$INVENTORY" \
+    > "$RUN_DIR/servers.jsonl" ||
+    fatal 4 "Cannot prepare server records"
+
+mapfile -t records < "$RUN_DIR/servers.jsonl"
+
+started=$(utc_now) ||
+    fatal 4 "Cannot obtain start timestamp"
+
+worker_failure=0
+
+wait_batch() {
+    local pid
+
+    for pid in "${pids[@]}"
+    do
+        if ! wait "$pid"; then
+            worker_failure=1
+        fi
+    done
+
+    pids=()
+}
+
+for record in "${records[@]}"
+do
+    inspect_server "$record" &
+
+    pids+=("$!")
+
+    if (( ${#pids[@]} >= JOBS )); then
+        wait_batch
+    fi
+done
+
+if (( ${#pids[@]} > 0 )); then
+    wait_batch
+fi
+
+for record in "${records[@]}"
+do
+    id=$(jq -er '.id' <<< "$record") ||
+        fatal 4 "Cannot recover server identifier"
+
+    result="$RUN_DIR/hosts/$id/result.json"
+
+    if [[ ! -s $result ]]; then
+        worker_failure=1
+
+        mkdir -p -- "$RUN_DIR/hosts/$id" ||
+            fatal 4 "Cannot preserve failed worker"
+
+        jq -n \
+            --argjson server "$record" \
+            --arg mode "$MODE" '
+            {
+                server: $server,
+                mode: $mode,
+
+                collection: {
+                    state: "INTERNAL_ERROR",
+                    exit_status: null
+                },
+
+                inventory: null,
+
+                audit: {
+                    state: "NOT_EVALUATED",
+                    complete: false,
+                    findings: []
+                }
+            }
+        ' > "$result" ||
+            fatal 4 "Cannot record failed worker"
+    fi
+
+    results+=("$result")
+done
+
+finished=$(utc_now) ||
+    fatal 4 "Cannot obtain completion timestamp"
+
+build_report \
+    "$started" \
+    "$finished" \
+    "${results[@]}" \
+    > "$RUN_DIR/report.json.tmp" ||
+    fatal 4 "Cannot build consolidated report"
+
+valid_report "$RUN_DIR/report.json.tmp" ||
+    fatal 4 "Generated report invalid"
+
+mv -- \
+    "$RUN_DIR/report.json.tmp" \
+    "$RUN_DIR/report.json" ||
+    fatal 4 "Cannot publish consolidated report"
+
+# Update the latest-report pointer using a temporary
+# symbolic link located on the same filesystem.
+
+ln -s -- \
+    "${RUN_DIR##*/}/report.json" \
+    "$RUN_DIR/latest-link" ||
+    fatal 4 "Cannot prepare report pointer"
+
+mv -fT -- \
+    "$RUN_DIR/latest-link" \
+    "$REPORT_ROOT/latest.json" ||
+    fatal 4 "Cannot update report pointer"
+
+diagnostic "Evidence directory: $RUN_DIR"
+
+cat -- "$RUN_DIR/report.json" ||
+    fatal 4 "Cannot write report"
+
+if (( worker_failure != 0 )); then
+    exit 4
+fi
+
+overall=$(
+    jq -er '.overall' "$RUN_DIR/report.json"
+) || fatal 4 "Cannot determine overall result"
+
+case $overall in
+    COMPLIANT)
+        exit 0
+        ;;
+    NONCOMPLIANT)
+        exit 1
+        ;;
+    INCOMPLETE)
+        exit 2
+        ;;
+    ERROR)
+        exit 4
+        ;;
+    *)
+        fatal 4 "Unexpected report classification"
+        ;;
+esac

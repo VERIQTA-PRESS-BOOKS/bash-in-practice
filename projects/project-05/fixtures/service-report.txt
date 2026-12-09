@@ -1,0 +1,3 @@
+SERVICE=inventory
+STATUS=running
+VERSION=1.0

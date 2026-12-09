@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+PROJECT_ROOT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 3
+
+readonly PROJECT_ROOT
+
+show_help() {
+    cat <<'EOF'
+testctl — Automated Bash Testing Framework
+
+USAGE:
+    testctl list TEST_DIRECTORY
+    testctl run TEST_DIRECTORY [--timeout SECONDS]
+    testctl --help
+
+EXIT STATUSES:
+    0    Successful validation
+    1    Test assertion or requirement failed
+    2    Invalid arguments or no tests discovered
+    3    Required resource unavailable
+    4    Execution error or inconclusive validation
+
+Test files must use the .test.sh extension.
+Only execute trusted test source code.
+EOF
+}
+
+usage_error() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 2
+}
+
+resource_error() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 3
+}
+
+internal_error() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 4
+}
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 &&
+       BASH_VERSINFO[1] < 2) )); then
+
+    resource_error "Bash 5.2 or later required"
+fi
+
+case ${1-} in
+    --help|-h)
+        show_help
+        exit 0
+        ;;
+esac
+
+(( $# >= 2 )) ||
+    usage_error "Command and test directory required"
+
+operation=$1
+test_directory=$2
+
+shift 2
+
+case $operation in
+    list|run)
+        ;;
+    *)
+        usage_error "Unknown operation: $operation"
+        ;;
+esac
+
+timeout_seconds=10
+
+if [[ $operation == list ]]; then
+    (( $# == 0 )) ||
+        usage_error "Unexpected list arguments"
+else
+    if (( $# != 0 )); then
+        (( $# == 2 )) ||
+            usage_error "Invalid run arguments"
+
+        [[ $1 == --timeout ]] ||
+            usage_error "Unknown option: $1"
+
+        timeout_seconds=$2
+    fi
+fi
+
+[[ $timeout_seconds =~ ^[1-9][0-9]{0,2}$ ]] ||
+    usage_error "Invalid timeout"
+
+(( timeout_seconds <= 300 )) ||
+    usage_error "Maximum timeout is 300 seconds"
+
+for dependency in bash jq timeout find sort mktemp date
+do
+    command -v "$dependency" >/dev/null 2>&1 ||
+        resource_error "Missing dependency: $dependency"
+done
+
+[[ -d $test_directory ]] ||
+    resource_error "Test directory unavailable"
+
+test_directory=$(
+    cd -P -- "$test_directory" &&
+    pwd -P
+) || resource_error "Cannot resolve test directory"
+
+DISCOVERY=$(mktemp) ||
+    resource_error "Cannot allocate discovery file"
+
+trap 'rm -f -- "$DISCOVERY"' EXIT
+
+if ! find "$test_directory" \
+    -type f \
+    -name '*.test.sh' \
+    -print0 |
+    LC_ALL=C sort -z > "$DISCOVERY"
+then
+    internal_error "Test discovery failed"
+fi
+
+mapfile -d '' -t test_files < "$DISCOVERY"
+
+total=${#test_files[@]}
+
+(( total > 0 )) ||
+    usage_error "No eligible tests discovered"
+
+if [[ $operation == list ]]; then
+    printf '%s\n' "${test_files[@]}"
+    exit 0
+fi
+
+mkdir -p -- "$PROJECT_ROOT/reports" ||
+    resource_error "Cannot create report directory"
+
+RUN_DIR=$(
+    mktemp -d "$PROJECT_ROOT/reports/run.XXXXXXXX"
+) || resource_error "Cannot allocate run directory"
+
+mkdir -- "$RUN_DIR/cases" ||
+    resource_error "Cannot create case directory"
+
+: > "$RUN_DIR/results.jsonl" ||
+    resource_error "Cannot initialize result file"
+
+started_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ') ||
+    internal_error "Cannot obtain start timestamp"
+
+passed=0
+failed=0
+skipped=0
+errors=0
+timeouts=0
+number=0
+
+printf 'TESTCTL AUTOMATED VALIDATION\n\n'
+
+for test_file in "${test_files[@]}"
+do
+    number=$((number + 1))
+
+    printf -v case_id '%04d' "$number"
+
+    case_dir="$RUN_DIR/cases/$case_id"
+    workspace="$case_dir/work"
+
+    mkdir -p -- "$workspace" ||
+        internal_error "Cannot allocate test workspace"
+
+    test_name=${test_file#"$test_directory"/}
+
+    started_ns=$(date '+%s%N') ||
+        internal_error "Cannot obtain case start time"
+
+    timeout \
+        --signal=TERM \
+        --kill-after=2s \
+        "${timeout_seconds}s" \
+        bash "$PROJECT_ROOT/lib/executor.sh" \
+        "$PROJECT_ROOT" \
+        "$test_file" \
+        "$workspace" \
+        > "$case_dir/stdout.log" \
+        2> "$case_dir/stderr.log"
+
+    status=$?
+
+    finished_ns=$(date '+%s%N') ||
+        internal_error "Cannot obtain case finish time"
+
+    duration_ms=$(( (finished_ns - started_ns) / 1000000 ))
+
+    case $status in
+        0)
+            state=PASS
+            passed=$((passed + 1))
+            ;;
+
+        1)
+            state=FAIL
+            failed=$((failed + 1))
+            ;;
+
+        77)
+            state=SKIP
+            skipped=$((skipped + 1))
+            ;;
+
+        124)
+            state=TIMEOUT
+            timeouts=$((timeouts + 1))
+            ;;
+
+        *)
+            state=ERROR
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    printf '%-8s %q\n' "$state" "$test_name"
+
+    jq -cn \
+        --arg id "$case_id" \
+        --arg name "$test_name" \
+        --arg state "$state" \
+        --argjson status "$status" \
+        --argjson duration "$duration_ms" \
+        '{
+            id: $id,
+            name: $name,
+            state: $state,
+            exit_status: $status,
+            duration_ms: $duration,
+            stdout: ("cases/" + $id + "/stdout.log"),
+            stderr: ("cases/" + $id + "/stderr.log"),
+            workspace: ("cases/" + $id + "/work")
+        }' >> "$RUN_DIR/results.jsonl" ||
+        internal_error "Cannot record test result"
+
+done
+
+finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ') ||
+    internal_error "Cannot obtain completion timestamp"
+
+jq -s \
+    --arg started "$started_at" \
+    --arg finished "$finished_at" \
+    --argjson timeout "$timeout_seconds" \
+    --argjson total "$total" \
+    --argjson passed "$passed" \
+    --argjson failed "$failed" \
+    --argjson skipped "$skipped" \
+    --argjson errors "$errors" \
+    --argjson timeouts "$timeouts" \
+    '{
+        schema_version: 1,
+        started_at: $started,
+        finished_at: $finished,
+        timeout_seconds: $timeout,
+        summary: {
+            total: $total,
+            passed: $passed,
+            failed: $failed,
+            skipped: $skipped,
+            errors: $errors,
+            timeouts: $timeouts
+        },
+        results: .
+    }' "$RUN_DIR/results.jsonl" \
+    > "$RUN_DIR/report.json.tmp" ||
+    internal_error "Cannot generate final report"
+
+mv -- \
+    "$RUN_DIR/report.json.tmp" \
+    "$RUN_DIR/report.json" ||
+    internal_error "Cannot publish final report"
+
+printf '\nTotal:    %s\n' "$total"
+printf 'Passed:   %s\n' "$passed"
+printf 'Failed:   %s\n' "$failed"
+printf 'Skipped:  %s\n' "$skipped"
+printf 'Errors:   %s\n' "$errors"
+printf 'Timeouts: %s\n' "$timeouts"
+printf 'Report:   %s/report.json\n' "$RUN_DIR"
+
+if (( errors > 0 || timeouts > 0 )); then
+    exit 4
+elif (( failed > 0 )); then
+    exit 1
+elif (( passed == 0 )); then
+    printf 'No successful tests were executed\n' >&2
+    exit 4
+fi
+
+exit 0

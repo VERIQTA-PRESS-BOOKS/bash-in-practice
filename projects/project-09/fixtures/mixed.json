@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "system",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "system", "1", "0", "System healthy"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "database",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "database", "1", "7", "Database unavailable"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "application",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "application", "1", "0", "Application inspected"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "configuration",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "configuration", "1", "0", "Configuration valid"
+      ],
+      "timeout_seconds": 10
+    }
+  ]
+}

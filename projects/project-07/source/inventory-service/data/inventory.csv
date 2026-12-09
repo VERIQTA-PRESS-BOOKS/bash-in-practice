@@ -1,0 +1,6 @@
+product_id,product_name,quantity,warehouse
+P001,Network Switch,25,WH-A
+P002,Server Memory,80,WH-A
+P003,Storage Drive,45,WH-B
+P004,Power Supply,30,WH-B
+P005,Network Adapter,60,WH-C

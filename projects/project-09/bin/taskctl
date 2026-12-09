@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 &&
+       BASH_VERSINFO[1] < 2) )); then
+
+    printf 'Bash 5.2 or later is required\n' >&2
+    exit 3
+fi
+
+APP_ROOT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 3
+
+readonly APP_ROOT
+
+source "$APP_ROOT/lib/common.sh" || exit 3
+source "$APP_ROOT/lib/scheduler.sh" || exit 3
+
+show_help() {
+    cat <<'EOF'
+taskctl — Concurrent Task Execution Manager
+
+USAGE:
+    taskctl validate MANIFEST
+    taskctl run MANIFEST [OPTIONS]
+    taskctl report RUN_DIRECTORY
+    taskctl --help
+
+RUN OPTIONS:
+    --jobs NUMBER
+        Maximum active tasks: 1–64
+
+    --policy continue|fail-fast
+        Execution failure policy
+
+    --output DIRECTORY
+        Parent directory for execution evidence
+
+EXIT STATUSES:
+    0    Successful operation
+    1    Unsuccessful task results
+    2    Invalid arguments or manifest
+    3    Required resource unavailable
+    4    Internal manager failure
+    130  Interrupted
+    143  Terminated
+EOF
+}
+
+usage_error() {
+    diagnostic ERROR "$*"
+    exit "$EXIT_USAGE"
+}
+
+validate_manifest() {
+    local manifest=$1
+
+    if [[ ! -f $manifest || ! -r $manifest ]]; then
+        diagnostic ERROR \
+            "Manifest unavailable: $manifest"
+
+        return "$EXIT_RESOURCE"
+    fi
+
+    if ! jq -es \
+        'length == 1' \
+        "$manifest" >/dev/null 2>&1
+    then
+        diagnostic ERROR \
+            "Manifest must contain exactly one JSON value"
+
+        return "$EXIT_USAGE"
+    fi
+
+    if ! jq -e \
+        -f "$APP_ROOT/lib/manifest.jq" \
+        "$manifest" >/dev/null
+    then
+        diagnostic ERROR "Invalid task manifest"
+        return "$EXIT_USAGE"
+    fi
+}
+
+cleanup_active() {
+    if (( ${#PID_TASK[@]} > 0 )); then
+        trap '' INT TERM
+
+        cancel_active_tasks || :
+    fi
+}
+
+case ${1-} in
+    --help|-h)
+        show_help
+        exit "$EXIT_OK"
+        ;;
+esac
+
+(( $# > 0 )) ||
+    usage_error "A command is required"
+
+command_name=$1
+shift
+
+require_dependencies || exit "$?"
+
+case $command_name in
+    validate)
+        (( $# == 1 )) ||
+            usage_error "One manifest is required"
+
+        validate_manifest "$1" ||
+            exit "$?"
+
+        printf 'Manifest valid\n'
+        exit "$EXIT_OK"
+        ;;
+
+    report)
+        (( $# == 1 )) ||
+            usage_error "One run directory is required"
+
+        report="$1/report.json"
+
+        [[ -f $report && -r $report ]] ||
+            exit "$EXIT_RESOURCE"
+
+        jq -e . "$report" ||
+            exit "$EXIT_INTERNAL"
+
+        exit "$EXIT_OK"
+        ;;
+
+    run)
+        ;;
+
+    *)
+        usage_error "Unknown command: $command_name"
+        ;;
+esac
+
+(( $# > 0 )) ||
+    usage_error "A manifest is required"
+
+manifest=$1
+shift
+
+MAX_JOBS=2
+POLICY=continue
+OUTPUT_DIR="$APP_ROOT/reports"
+
+while (( $# > 0 ))
+do
+    case $1 in
+        --jobs)
+            (( $# >= 2 )) ||
+                usage_error "Missing concurrency limit"
+
+            MAX_JOBS=$2
+            shift 2
+            ;;
+
+        --policy)
+            (( $# >= 2 )) ||
+                usage_error "Missing execution policy"
+
+            POLICY=$2
+            shift 2
+            ;;
+
+        --output)
+            (( $# >= 2 )) ||
+                usage_error "Missing output directory"
+
+            OUTPUT_DIR=$2
+            shift 2
+            ;;
+
+        *)
+            usage_error "Unknown option: $1"
+            ;;
+    esac
+done
+
+valid_job_count "$MAX_JOBS" ||
+    usage_error "Concurrency must be between 1 and 64"
+
+case $POLICY in
+    continue|fail-fast)
+        ;;
+    *)
+        usage_error "Unsupported execution policy"
+        ;;
+esac
+
+validate_manifest "$manifest" ||
+    exit "$?"
+
+mkdir -p -- "$OUTPUT_DIR" ||
+    exit "$EXIT_RESOURCE"
+
+OUTPUT_DIR=$(
+    cd -P -- "$OUTPUT_DIR" &&
+    pwd -P
+) || exit "$EXIT_RESOURCE"
+
+RUN_DIR=$(
+    mktemp -d "$OUTPUT_DIR/run.XXXXXXXX"
+) || exit "$EXIT_RESOURCE"
+
+readonly RUN_DIR
+
+trap cleanup_active EXIT
+trap 'request_cancel 2' INT
+trap 'request_cancel 15' TERM
+
+mkdir -- "$RUN_DIR/tasks" ||
+    exit "$EXIT_INTERNAL"
+
+cat -- "$manifest" \
+    > "$RUN_DIR/manifest.json" ||
+    exit "$EXIT_INTERNAL"
+
+validate_manifest "$RUN_DIR/manifest.json" ||
+    exit "$?"
+
+: > "$RUN_DIR/events.jsonl" ||
+    exit "$EXIT_INTERNAL"
+
+prepare_tasks ||
+    exit "$EXIT_INTERNAL"
+
+RUN_STARTED=$(epoch_ms) ||
+    exit "$EXIT_INTERNAL"
+
+diagnostic INFO "Execution directory: $RUN_DIR"
+
+run_scheduler ||
+    exit "$EXIT_INTERNAL"
+
+build_report ||
+    exit "$EXIT_INTERNAL"
+
+printf '%s\n' "$RUN_DIR" ||
+    exit "$EXIT_INTERNAL"
+
+case $CANCEL_SIGNAL in
+    2)
+        exit 130
+        ;;
+    15)
+        exit 143
+        ;;
+esac
+
+if jq -e '
+    .summary.total == .summary.succeeded
+' "$RUN_DIR/report.json" >/dev/null
+then
+    exit "$EXIT_OK"
+else
+    exit "$EXIT_TASK_FAILURE"
+fi

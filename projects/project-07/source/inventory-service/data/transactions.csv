@@ -1,0 +1,5 @@
+transaction_id,product_id,operation,quantity
+T001,P001,OUT,2
+T002,P003,IN,10
+T003,P002,OUT,5
+T004,P005,IN,15

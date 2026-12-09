@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+
+printf 'Simulated filesystem collection failure\n' >&2
+exit 1

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "servers": [
+    {
+      "id": "app-01",
+      "host": "192.168.56.21",
+      "port": 22,
+      "user": "auditor",
+      "role": "application",
+      "environment": "lab"
+    },
+    {
+      "id": "db-01",
+      "host": "192.168.56.22",
+      "port": 22,
+      "user": "auditor",
+      "role": "database",
+      "environment": "lab"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+inventory-api
+development
+127.0.0.1
+99999
+UNKNOWN
+/var/lib/inventory-api

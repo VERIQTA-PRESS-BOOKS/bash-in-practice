@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "system",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "system", "2", "0", "System inspected"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "storage",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "storage", "2", "0", "Storage inspected"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "memory",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "memory", "2", "0", "Memory inspected"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "configuration",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "configuration", "2", "0", "Configuration valid"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "application",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "application", "2", "0", "Application healthy"
+      ],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "dependency",
+      "command": [
+        "bash", "workloads/demo-task.sh",
+        "dependency", "2", "0", "Dependency available"
+      ],
+      "timeout_seconds": 10
+    }
+  ]
+}

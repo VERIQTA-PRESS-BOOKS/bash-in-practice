@@ -1,0 +1,39 @@
+name: Bash Project Validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            jq \
+            shellcheck \
+            bats
+
+      - name: Execute validation pipeline
+        run: |
+          bash bin/validate-project
+
+      - name: Preserve validation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bash-validation-reports
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7

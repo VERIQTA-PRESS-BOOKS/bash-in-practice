@@ -1,0 +1,9 @@
+{
+  "command": [
+    "printf",
+    "%s\n",
+    "Application configuration",
+    "",
+    "$(touch unexpected-file)"
+  ]
+}

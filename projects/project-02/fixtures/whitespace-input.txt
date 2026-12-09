@@ -1,0 +1,6 @@
+Inventory Service
+development
+127.0.0.1
+8080
+INFO
+/var/lib/Inventory Service\archive

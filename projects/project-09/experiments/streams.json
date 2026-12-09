@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "streams",
+      "command": [
+        "bash", "-c",
+        "printf 'normal output\\n'; printf 'diagnostic output\\n' >&2"
+      ],
+      "timeout_seconds": 5
+    }
+  ]
+}

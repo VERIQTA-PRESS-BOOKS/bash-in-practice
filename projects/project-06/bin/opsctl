@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+
+# Bash in Practice
+# Project 06 — Professional Command-Line Application
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 2) )); then
+
+    printf 'opsctl requires Bash 5.2 or later\n' >&2
+    exit 3
+fi
+
+# Restrict permissions on newly created files.
+
+umask 077
+
+# Resolve the application location independently of the
+# user's current working directory.
+
+script_path=$(readlink -f -- "${BASH_SOURCE[0]}") ||
+    exit 3
+
+script_dir=$(dirname -- "$script_path") ||
+    exit 3
+
+APP_ROOT=$(dirname -- "$script_dir") ||
+    exit 3
+
+readonly APP_ROOT
+readonly APP_VERSION=1.0.0
+
+# Import trusted application components.
+
+for component in \
+    lib/common.sh \
+    lib/logger.sh \
+    lib/help.sh \
+    commands/system.sh \
+    commands/disk.sh \
+    commands/config.sh \
+    commands/report.sh
+do
+    if ! source "$APP_ROOT/$component"; then
+        printf 'opsctl: cannot import %s\n' "$component" >&2
+        exit 3
+    fi
+done
+
+# Default application configuration.
+
+OUTPUT_FORMAT=text
+LOG_LEVEL=INFO
+LOG_FILE=
+VERBOSE_REQUESTED=0
+QUIET_REQUESTED=0
+
+# Parse global options.
+
+while (( $# > 0 ))
+do
+    case $1 in
+        -h|--help)
+            show_help
+            exit "$?"
+            ;;
+        -V|--version)
+            printf 'opsctl %s\n' "$APP_VERSION"
+            exit "$?"
+            ;;
+        -f|--format)
+            require_option_value "$@" || exit "$?"
+            OUTPUT_FORMAT=$2
+            shift 2
+            ;;
+        -v|--verbose)
+            VERBOSE_REQUESTED=1
+            LOG_LEVEL=DEBUG
+            shift
+            ;;
+        -q|--quiet)
+            QUIET_REQUESTED=1
+            LOG_LEVEL=ERROR
+            shift
+            ;;
+        --log-file)
+            require_option_value "$@" || exit "$?"
+            LOG_FILE=$2
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            cli_error "Unknown global option: $1"
+            exit "$EXIT_USAGE"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+# Validate global configuration.
+
+case $OUTPUT_FORMAT in
+    text|json)
+        ;;
+    *)
+        cli_error "Unsupported output format: $OUTPUT_FORMAT"
+        exit "$EXIT_USAGE"
+        ;;
+esac
+
+if (( VERBOSE_REQUESTED && QUIET_REQUESTED )); then
+    cli_error "Verbose and quiet modes are mutually exclusive"
+    exit "$EXIT_USAGE"
+fi
+
+if (( $# == 0 )); then
+    cli_error "A command is required"
+    printf 'Run opsctl --help for usage information\n' >&2
+    exit "$EXIT_USAGE"
+fi
+
+command_name=$1
+shift
+
+# Validate the command before initializing logging.
+
+case $command_name in
+    system|disk|config|report)
+        ;;
+    *)
+        cli_error "Unknown command: $command_name"
+        exit "$EXIT_USAGE"
+        ;;
+esac
+
+# Initialize the shared logging library.
+
+if ! log_init opsctl "$LOG_LEVEL" "$LOG_FILE"; then
+    exit "$EXIT_RESOURCE"
+fi
+
+# Preserve the operational result during cleanup.
+
+cleanup_application() {
+    local original_status=$?
+
+    trap - EXIT
+
+    if ! log_close; then
+        cli_error "Logging resource cleanup failed"
+
+        if (( original_status == 0 )); then
+            original_status=$EXIT_INTERNAL
+        fi
+    fi
+
+    exit "$original_status"
+}
+
+trap cleanup_application EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Dispatch the selected command.
+
+case $command_name in
+    system)
+        command_system "$@"
+        ;;
+    disk)
+        command_disk "$@"
+        ;;
+    config)
+        command_config "$@"
+        ;;
+    report)
+        command_report "$@"
+        ;;
+esac
+
+application_status=$?
+
+exit "$application_status"

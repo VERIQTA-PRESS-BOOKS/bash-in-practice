@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+
+set -u
+set -o pipefail
+
+umask 077
+
+APP_ROOT=$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 5
+
+source "$APP_ROOT/lib/common.sh" || exit 5
+
+REPORT_ROOT="$APP_ROOT/reports"
+
+prepare_report_root "$REPORT_ROOT" ||
+    exit 5
+
+LOCK_FILE="$REPORT_ROOT/scheduled-monitor.lock"
+EVENT_LOG="$REPORT_ROOT/scheduler-events.log"
+
+if [[ -L "$LOCK_FILE" ||
+      -L "$EVENT_LOG" ]]
+then
+    error_message \
+        "Unsafe scheduler file reference"
+
+    exit 5
+fi
+
+exec 9>>"$LOCK_FILE" || exit 5
+
+if ! flock -n 9; then
+
+    printf '%s event=skipped reason=lock_held\n' \
+        "$(utc_timestamp)" \
+        >> "$EVENT_LOG" || exit 5
+
+    exit 75
+fi
+
+printf '%s event=started\n' \
+    "$(utc_timestamp)" \
+    >> "$EVENT_LOG" || exit 5
+
+config_file=${1:-"$APP_ROOT/config/endpoints.json"}
+
+"$APP_ROOT/bin/apimon" run \
+    --config "$config_file" \
+    --jobs 3 \
+    --format json \
+    > /dev/null
+
+status=$?
+
+printf '%s event=finished exit_status=%s\n' \
+    "$(utc_timestamp)" \
+    "$status" \
+    >> "$EVENT_LOG" || exit 5
+
+exit "$status"

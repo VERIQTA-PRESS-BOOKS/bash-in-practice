@@ -1,0 +1,8 @@
+{
+  "minimum_requests": 5,
+  "failure_rate_percent": 10,
+  "p95_latency_ms": 1000,
+  "authentication_failures": 5,
+  "window_seconds": 60,
+  "error_burst_count": 5
+}

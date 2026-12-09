@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+
+umask 077
+
+script_dir=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" &&
+    pwd -P
+) || exit 3
+
+app="$script_dir/backupctl"
+
+backup_id=$("$app" create)
+status=$?
+
+if (( status != 0 )); then
+    printf 'Backup creation failed: %s\n' "$status" >&2
+    exit "$status"
+fi
+
+printf 'Created backup: %s\n' "$backup_id"
+
+"$app" verify "$backup_id" || exit "$?"
+
+report=$("$app" drill "$backup_id")
+status=$?
+
+if (( status != 0 )); then
+    printf 'Recovery drill failed: %s\n' "$status" >&2
+    printf 'Evidence: %s\n' "$report" >&2
+    exit "$status"
+fi
+
+printf 'Recovery evidence: %s\n' "$report"
+
+# Retention runs only after successful recovery validation.
+
+"$app" prune --apply || exit "$?"
+
+printf 'Backup lifecycle completed successfully\n'

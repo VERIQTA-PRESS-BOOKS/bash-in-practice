@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+export LC_ALL=C
+export TZ=UTC
+
+PROJECT_ROOT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 3
+
+readonly PROJECT_ROOT
+
+source "$PROJECT_ROOT/lib/common.sh" ||
+    exit 5
+
+show_help() {
+    cat <<'EOF'
+healthctl — Linux Server Health Assessment
+
+USAGE:
+    healthctl assess [OPTIONS]
+    healthctl --help
+    healthctl --version
+
+OPTIONS:
+    --config FILE       Assessment policy
+    --format text|json  Report format
+    --fixture DIR       Controlled fixture mode
+
+EXIT STATUSES:
+    0  Healthy assessment
+    1  Warning condition
+    2  Critical condition
+    3  Incomplete assessment or unavailable resource
+    4  Invalid arguments or configuration
+    5  Internal execution failure
+
+This application performs read-only system inspection.
+EOF
+}
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 &&
+       BASH_VERSINFO[1] < 2) )); then
+
+    fatal 3 "Bash 5.2 or later required"
+fi
+
+case ${1-} in
+    --help|-h)
+        (( $# == 1 )) ||
+            fatal 4 "Unexpected help arguments"
+
+        show_help
+        exit 0
+        ;;
+
+    --version)
+        (( $# == 1 )) ||
+            fatal 4 "Unexpected version arguments"
+
+        printf 'healthctl 1.0.0\n'
+        exit 0
+        ;;
+
+    assess)
+        shift
+        ;;
+
+    *)
+        fatal 4 "Expected assess command"
+        ;;
+esac
+
+CONFIG="$PROJECT_ROOT/config/default.json"
+FORMAT=text
+MODE=live
+FIXTURE_ROOT=""
+
+declare -A seen_options=()
+
+while (( $# > 0 ))
+do
+    option=$1
+
+    case $option in
+        --config|--format|--fixture)
+            (( $# >= 2 )) ||
+                fatal 4 "Missing value for $option"
+
+            [[ -n $2 ]] ||
+                fatal 4 "Empty value for $option"
+
+            [[ ! ${seen_options[$option]+present} ]] ||
+                fatal 4 "Duplicate option: $option"
+
+            seen_options[$option]=1
+
+            case $option in
+                --config)
+                    CONFIG=$2
+                    ;;
+                --format)
+                    FORMAT=$2
+                    ;;
+                --fixture)
+                    MODE=fixture
+                    FIXTURE_ROOT=$2
+                    ;;
+            esac
+
+            shift 2
+            ;;
+
+        *)
+            fatal 4 "Unknown option: $option"
+            ;;
+    esac
+done
+
+case $FORMAT in
+    text|json)
+        ;;
+    *)
+        fatal 4 "Unsupported report format"
+        ;;
+esac
+
+for dependency in \
+    bash jq awk timeout cat cp mktemp date rm sleep
+do
+    command -v "$dependency" >/dev/null 2>&1 ||
+        fatal 3 "Missing dependency: $dependency"
+done
+
+if [[ $MODE == live ]]; then
+    for dependency in df ps getconf hostname uname
+    do
+        command -v "$dependency" >/dev/null 2>&1 ||
+            fatal 3 "Missing dependency: $dependency"
+    done
+fi
+
+for module in \
+    policy provider cpu memory storage \
+    services processes pressure report
+do
+    source "$PROJECT_ROOT/lib/$module.sh" ||
+        fatal 5 "Cannot load module: $module"
+done
+
+[[ -f $CONFIG && -r $CONFIG ]] ||
+    fatal 3 "Configuration file unavailable"
+
+if [[ $MODE == fixture ]]; then
+    [[ -d $FIXTURE_ROOT ]] ||
+        fatal 3 "Fixture directory unavailable"
+
+    FIXTURE_ROOT=$(
+        cd -P -- "$FIXTURE_ROOT" &&
+        pwd -P
+    ) || fatal 3 "Cannot resolve fixture directory"
+fi
+
+RUN_WORK=$(mktemp -d) ||
+    fatal 5 "Cannot allocate assessment workspace"
+
+cleanup() {
+    local status=$?
+
+    trap - EXIT
+
+    rm -rf -- "$RUN_WORK" ||
+        diagnostic "Workspace cleanup failed"
+
+    exit "$status"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+POLICY="$RUN_WORK/policy.json"
+RESULTS_FILE="$RUN_WORK/results.jsonl"
+REPORT="$RUN_WORK/report.json"
+
+cp -- "$CONFIG" "$POLICY" ||
+    fatal 3 "Cannot copy assessment policy"
+
+validate_policy "$POLICY" ||
+    fatal 4 "Invalid assessment policy"
+
+CPU_SAMPLE_SECONDS=$(
+    jq -er '.cpu_sample_seconds' "$POLICY"
+) || fatal 5 "Cannot read CPU sample interval"
+
+COMMAND_TIMEOUT=$(
+    jq -er '.command_timeout_seconds' "$POLICY"
+) || fatal 5 "Cannot read command timeout"
+
+: > "$RESULTS_FILE" ||
+    fatal 5 "Cannot initialize results"
+
+started_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ') ||
+    fatal 5 "Cannot obtain start timestamp"
+
+host_name=$(provider_hostname) || host_name=""
+kernel_release=$(provider_kernel) || kernel_release=""
+
+if [[ -z $host_name || -z $kernel_release ]]; then
+    emit_unknown identity host state \
+        "Host identity or kernel information unavailable"
+fi
+
+host_name=${host_name:-unknown}
+kernel_release=${kernel_release:-unknown}
+
+check_cpu
+check_load
+check_memory
+check_filesystems
+check_services
+check_processes
+check_pressure
+
+finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ') ||
+    fatal 5 "Cannot obtain completion timestamp"
+
+build_report \
+    "$host_name" \
+    "$kernel_release" \
+    "$started_at" \
+    "$finished_at" \
+    > "$REPORT" ||
+    fatal 5 "Cannot generate assessment report"
+
+overall=$(jq -er '.overall' "$REPORT") ||
+    fatal 5 "Cannot determine assessment result"
+
+case $FORMAT in
+    json)
+        cat -- "$REPORT" ||
+            fatal 5 "Cannot write JSON report"
+        ;;
+
+    text)
+        render_text "$REPORT" ||
+            fatal 5 "Cannot render text report"
+        ;;
+esac
+
+case $overall in
+    OK)
+        exit 0
+        ;;
+    WARNING)
+        exit 1
+        ;;
+    CRITICAL)
+        exit 2
+        ;;
+    UNKNOWN)
+        exit 3
+        ;;
+    *)
+        fatal 5 "Unexpected overall assessment state"
+        ;;
+esac

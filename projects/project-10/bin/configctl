@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+umask 077
+
+if (( BASH_VERSINFO[0] < 5 ||
+      (BASH_VERSINFO[0] == 5 &&
+       BASH_VERSINFO[1] < 2) )); then
+
+    printf 'Bash 5.2 or later is required\n' >&2
+    exit 3
+fi
+
+APP_ROOT=$(
+    cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &&
+    pwd -P
+) || exit 3
+
+readonly APP_ROOT
+
+source "$APP_ROOT/lib/common.sh" || exit 3
+source "$APP_ROOT/lib/checks.sh" || exit 3
+source "$APP_ROOT/lib/engine.sh" || exit 3
+
+show_help() {
+    cat <<'EOF'
+configctl — Configuration Validation and Compliance Tool
+
+USAGE:
+    configctl validate POLICY
+    configctl scan POLICY ROOT [--exceptions FILE]
+    configctl baseline POLICY ROOT BASELINE
+    configctl drift ROOT BASELINE
+    configctl --help
+
+EXIT STATUSES:
+    0    Successful operation
+    1    Compliance violation or drift detected
+    2    Invalid arguments or input document
+    3    Required resource unavailable
+    4    Inspection or internal processing failure
+
+NOTES:
+    Only inspect authorized laboratory resources.
+    The application does not perform remediation.
+    Whole-system root inspection is disabled.
+EOF
+}
+
+usage_error() {
+    diagnostic ERROR "$*"
+    exit "$EXIT_USAGE"
+}
+
+case ${1-} in
+    --help|-h)
+        show_help
+        exit "$EXIT_OK"
+        ;;
+esac
+
+(( $# > 0 )) ||
+    usage_error "A command is required"
+
+command_name=$1
+shift
+
+require_dependencies || exit "$?"
+
+command -v ln >/dev/null 2>&1 ||
+    exit "$EXIT_RESOURCE"
+
+WORK=$(mktemp -d) ||
+    exit "$EXIT_RESOURCE"
+
+readonly WORK
+
+cleanup() {
+    rm -rf -- "$WORK"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+prepare_policy() {
+    local source=$1
+
+    [[ -f $source && -r $source ]] ||
+        return "$EXIT_RESOURCE"
+
+    cat -- "$source" > "$WORK/policy.json" ||
+        return "$EXIT_INTERNAL"
+
+    validate_document \
+        "$WORK/policy.json" \
+        "$APP_ROOT/lib/policy.jq"
+}
+
+prepare_exceptions() {
+    local source=$1
+
+    [[ -f $source && -r $source ]] ||
+        return "$EXIT_RESOURCE"
+
+    cat -- "$source" > "$WORK/exceptions.json" ||
+        return "$EXIT_INTERNAL"
+
+    validate_document \
+        "$WORK/exceptions.json" \
+        "$APP_ROOT/lib/exceptions.jq" ||
+        return "$?"
+
+    validate_exception_records \
+        "$WORK/policy.json" \
+        "$WORK/exceptions.json"
+}
+
+case $command_name in
+
+    validate)
+        (( $# == 1 )) ||
+            usage_error "One policy document is required"
+
+        prepare_policy "$1" ||
+            exit "$?"
+
+        printf 'Policy valid\n'
+        exit "$EXIT_OK"
+        ;;
+
+    scan)
+        (( $# == 2 || $# == 4 )) ||
+            usage_error "Expected POLICY ROOT [--exceptions FILE]"
+
+        policy=$1
+        supplied_root=$2
+        exceptions="$APP_ROOT/exceptions/empty.json"
+
+        if (( $# == 4 )); then
+            [[ $3 == --exceptions ]] ||
+                usage_error "Unknown scan option: $3"
+
+            exceptions=$4
+        fi
+
+        prepare_policy "$policy" ||
+            exit "$?"
+
+        initialize_root "$supplied_root" ||
+            exit "$?"
+
+        prepare_exceptions "$exceptions" ||
+            exit "$?"
+
+        scan_policy \
+            "$WORK/policy.json" \
+            "$WORK/exceptions.json"
+
+        exit "$?"
+        ;;
+
+    baseline)
+        (( $# == 3 )) ||
+            usage_error "Expected POLICY ROOT BASELINE"
+
+        prepare_policy "$1" ||
+            exit "$?"
+
+        initialize_root "$2" ||
+            exit "$?"
+
+        prepare_exceptions \
+            "$APP_ROOT/exceptions/empty.json" ||
+            exit "$?"
+
+        # Require a clean policy scan before baseline capture.
+
+        scan_policy \
+            "$WORK/policy.json" \
+            "$WORK/exceptions.json" \
+            > "$WORK/pre-baseline-scan.json"
+
+        status=$?
+
+        if (( status != 0 )); then
+            diagnostic ERROR \
+                "Baseline refused: configuration did not pass policy"
+
+            exit "$status"
+        fi
+
+        capture_baseline \
+            "$WORK/policy.json" \
+            "$3"
+
+        exit "$?"
+        ;;
+
+    drift)
+        (( $# == 2 )) ||
+            usage_error "Expected ROOT BASELINE"
+
+        initialize_root "$1" ||
+            exit "$?"
+
+        [[ -f $2 && -r $2 ]] ||
+            exit "$EXIT_RESOURCE"
+
+        cat -- "$2" > "$WORK/input-baseline.json" ||
+            exit "$EXIT_INTERNAL"
+
+        validate_document \
+            "$WORK/input-baseline.json" \
+            "$APP_ROOT/lib/baseline.jq" ||
+            exit "$?"
+
+        detect_drift "$WORK/input-baseline.json"
+
+        exit "$?"
+        ;;
+
+    *)
+        usage_error "Unknown command: $command_name"
+        ;;
+esac
