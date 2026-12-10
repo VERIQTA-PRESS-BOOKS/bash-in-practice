@@ -4,7 +4,7 @@ Code and practice labs for *Bash in Practice* by Ann Ogechi Felix, published by 
 
 ## Start here
 
-1. **Set up the lab.** Use Ubuntu 24.04 LTS with Bash 5.2 or later. Run the exercises as a regular user in a disposable VM. See [Lab setup](resources/setup.md) for platform notes.
+1. **Set up the lab.** Use Ubuntu 24.04 LTS with Bash 5.2 or later. Run the exercises as a regular user in a disposable VM. Follow [Build your own Bash lab](resources/setup.md) to create and install the VM, verify it, and add project-specific services.
 
    ```bash
    sudo apt update
@@ -60,6 +60,12 @@ Use the number printed in your book to open the matching lab. Each project READM
 
 - [Reading order](resources/book-map.md) shows where each project falls between the chapters.
 - [Back-matter practice](resources/reference.md) pairs BM-01 through BM-11 and the Technical Index with exercises and references.
+
+## Turn a project into portfolio work
+
+- [Build your own Bash lab](resources/setup.md) and save a clean starting point.
+- [Plan a project extension](resources/portfolio.md), test it, and collect evidence you can explain in an interview.
+- Use the [project README template](resources/portfolio-readme-template.md) to make your own repository reproducible.
 
 ## Copy a file or check your work
 
