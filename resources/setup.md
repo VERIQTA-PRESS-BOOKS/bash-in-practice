@@ -21,4 +21,4 @@ Open [Chapter 1](../chapters/chapter-01/) or pick the [project](../projects/) yo
 
 [Ubuntu downloads](https://ubuntu.com/download)
 
-To check the whole companion from a clean checkout, run `bash scripts/verify-labs.sh` from the repository root. The checker uses a disposable copy and requires loopback ports 8080 and 18090.
+From the repository root, run `bash scripts/verify-labs.sh project 7` to check one project or `bash scripts/verify-labs.sh all` to check the whole companion. Use the [root README](../) for more commands and port requirements.
