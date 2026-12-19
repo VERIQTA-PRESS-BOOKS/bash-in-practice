@@ -5,7 +5,7 @@ Separate curl execution status from the HTTP response status. Open [lab.sh](lab.
 From the repository root, start the loopback fixture in one terminal:
 
 ```bash
-python3 projects/project-14/fixtures/api-server.py
+python3 chapters/chapter-18/fixtures/api-server.py
 ```
 
 In another terminal, run:
@@ -16,6 +16,6 @@ bash -n lab.sh
 bash lab.sh
 ```
 
-**Try it:** Start the Project 14 fixture in a separate terminal first. Its unavailable endpoint returns HTTP 503.
+**Try it:** Expect curl status 0 and HTTP status 503. Change the endpoint to `/healthy` to compare the result.
 
 When you finish, stop the fixture with Ctrl+C in the first terminal.

@@ -1,6 +1,0 @@
-{
-  "application": "northstar-commerce",
-  "environment": "laboratory",
-  "port": 8080,
-  "enabled": true
-}

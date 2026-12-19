@@ -575,9 +575,7 @@ generate_report() {
         --arg service_status "$service_status" \
         --arg port "$PORT" \
         --arg port_status "$port_status" \
-        --arg endpoint "$ENDPOINT" \
         --arg endpoint_status "$endpoint_status" \
-        --arg api_url "$API_URL" \
         --arg api_status "$api_status" \
         --arg process "$process_name" \
         --arg process_status "$process_status" \
@@ -607,11 +605,9 @@ generate_report() {
                 status: $port_status
             },
             endpoint: {
-                url: $endpoint,
                 status: $endpoint_status
             },
             api: {
-                url: $api_url,
                 status: $api_status
             },
             process: {

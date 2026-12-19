@@ -20,6 +20,8 @@ find reports -maxdepth 1 -type f -name 'report-*.json' -print
 
 Open one of the reported paths with jq. Observe the numeric measurements, the check statuses, and the overall result. Configuration is in [server-ops.conf](config/server-ops.conf).
 
+The report records HTTP and API check statuses. It omits the configured URLs and response bodies so credentials and private query parameters stay out of the report.
+
 ## Force a controlled failure
 
 From the capstone directory:
@@ -32,6 +34,8 @@ printf 'Exit status: %s\n' "$status"
 ```
 
 Expect exit 1 and an unhealthy disk check. Use read-only mode for initial experiments. Enable a service restart only for a service you created for the lab. Use `--dry-run` to display the requested restart command before trying it.
+
+If a service recovers after a requested restart, its check records `recovered`. The toolkit still returns 1 to preserve the initial failure for the caller.
 
 ## Validate
 

@@ -23,7 +23,6 @@ jobs:
       - name: Check the focused lab commands
         run: |
           bash scripts/verify-labs.sh chapter 18
-          bash scripts/verify-labs.sh project 7
           bash scripts/verify-labs.sh capstone
-      - name: Run the chapter and project checks
+      - name: Run the chapter and capstone checks
         run: bash scripts/verify-labs.sh

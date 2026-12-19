@@ -1,6 +1,6 @@
 # Build your own Bash lab
 
-Start with one Ubuntu 24.04 LTS virtual machine. It covers the chapter labs and the fixture-based project checks. Add a second machine only when you reach the live SSH exercise. You can run the baseline labs on your computer without a paid cloud account.
+Start with one Ubuntu 24.04 LTS virtual machine. It covers the chapter labs and the capstone checks. You can run the baseline labs on your computer without a paid cloud account.
 
 ## 1. Choose and install your environment
 
@@ -49,17 +49,14 @@ Start with one Ubuntu 24.04 LTS virtual machine. It covers the chapter labs and 
 
 4. Shut down the VM and take a snapshot named `bash-lab-clean` if your VM application supports snapshots. Start the VM again when you are ready to work. Use a snapshot or a fresh checkout to repeat a stateful exercise.
 
-## 3. Add only what your project needs
+## 3. Prepare for networking and deployment exercises
 
-- **Projects 01–12 and the capstone:** Start with one VM. Follow each project README for fixture preparation.
-- **Project 13 · Remote inventory:** Start with the local fixtures. For the live exercise, add an Ubuntu target on a private network shared only by your lab VMs. Use the main VM as the controller. In each VM, run `ip -brief address` to identify its lab interface. On the target, install `openssh-server` and follow the book’s steps to create a dedicated, unprivileged audit account and verify the target’s host key. Replace the sample addresses in a copy of the inventory with your own lab addresses. One target is enough for the first live check. See the [Project 13 guide](../projects/project-13/).
-- **Chapter 18 and Project 14 · HTTP:** Use the supplied loopback fixture on port `8080`. Start it in a second Ubuntu terminal at the repository root, and stop it with Ctrl+C after the manual exercise. The focused verifier starts and stops its own fixture.
+- **Chapter 18 · HTTP:** Use the supplied loopback fixture on port `8080`. Start it in a second Ubuntu terminal at the repository root, and stop it with Ctrl+C after the manual exercise. The focused verifier starts and stops its own fixture.
 
   ```bash
-  python3 projects/project-14/fixtures/api-server.py
+  python3 chapters/chapter-18/fixtures/api-server.py
   ```
 
-- **Project 15 · Deployment:** The deployment lab starts its own application on loopback. Manual verification uses port `18080` with the supplied policy. The test suite uses port `18090`. Follow the [Project 15 guide](../projects/project-15/) to stop the manually deployed process.
 - **Chapter 19 · Kubernetes:** Run the chapter’s local syntax and help checks first. Use the book’s disposable cluster for rollout and rollback exercises. Before any write, verify the active context with `kubectl config current-context` and confirm that it points to the lab.
 
 If a loopback port is already in use, run `ss -ltn` inside Ubuntu and stop the previous fixture from its original terminal. Use the [root README](../) to choose the next lab and the [portfolio guide](portfolio.md) to document what you build.

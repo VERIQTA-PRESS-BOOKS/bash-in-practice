@@ -4,11 +4,10 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: bash scripts/verify-labs.sh [all | chapter NUMBER | project NUMBER | capstone]
+Usage: bash scripts/verify-labs.sh [all | chapter NUMBER | capstone]
 
 Run a copy of the selected lab on Ubuntu. With no arguments, check every lab.
-Chapter 18 and Project 14 need loopback port 8080.
-Project 15 needs loopback port 18090.
+Chapter 18 needs loopback port 8080.
 EOF
 }
 
@@ -25,14 +24,12 @@ case "$mode" in
             exit 2
         fi
         ;;
-    chapter|project)
+    chapter)
         if [[ $# != 2 || ! $2 =~ ^[0-9]{1,2}$ ]]; then
             usage >&2
             exit 2
         fi
-        maximum=20
-        [[ $mode == project ]] && maximum=15
-        if (( 10#$2 < 1 || 10#$2 > maximum )); then
+        if (( 10#$2 < 1 || 10#$2 > 20 )); then
             usage >&2
             exit 2
         fi
@@ -56,7 +53,6 @@ cleanup() {
         kill "$fixture_pid" 2>/dev/null || true
         wait "$fixture_pid" 2>/dev/null || true
     fi
-    # Project 15 leaves completed release directories read-only.
     chmod -R u+rwX "$lab"
     rm -rf -- "$lab"
 }
@@ -66,11 +62,11 @@ trap 'exit 143' TERM
 
 mkdir -p "$lab/temp" "$lab/source"
 if git -C "$repo" rev-parse --show-toplevel 2>/dev/null | grep -Fxq -- "$repo"; then
-    git -C "$repo" ls-files -z --cached --others --exclude-standard -- chapters projects capstone |
+    git -C "$repo" ls-files -z --cached --others --exclude-standard -- chapters capstone |
         tar -C "$repo" --null -cf - -T - |
         tar -C "$lab/source" -xf -
 else
-    tar -C "$repo" --exclude='._*' -cf - chapters projects capstone |
+    tar -C "$repo" --exclude='._*' -cf - chapters capstone |
         tar -C "$lab/source" -xf -
 fi
 export TMPDIR="$lab/temp"
@@ -103,32 +99,8 @@ for dir in "$lab/source"/chapters/chapter-*; do
     check "$chapter" bash lab.sh
 done
 
-if selected project 01; then
-    cd "$lab/source/projects/project-01"
-    check 'Project 01' bash -c './collect-system-info.sh | grep -Fx "END OF REPORT"'
-fi
-if selected project 02; then
-    cd "$lab/source/projects/project-02"
-    check 'Project 02' bash -c './generate-config.sh < fixtures/development-input.txt && cmp config/application.conf tests/expected-development.conf'
-fi
-
-for task in '03 test-monitor' '04 test-batch' '05 test-logger' '06 test-opsctl' '07 test-backupctl' '08 test-logctl' '09 test-taskctl' '10 test-configctl' '11 verify-framework' '12 test-healthctl' '13 test-auditctl'; do
-    read -r project_number test_name <<< "$task"
-    selected project "$project_number" || continue
-    cd "$lab/source/projects/project-$project_number"
-    case "$project_number" in
-        07) ./fixtures/prepare-source.sh ;;
-        08) ./fixtures/generate-fixtures.sh ;;
-        12|13) ./fixtures/create-fixtures.sh ;;
-    esac
-    check "Project $project_number" "tests/$test_name.sh"
-    if [[ "$project_number" == 11 ]] && command -v bats >/dev/null; then
-        check 'Project 11 Bats suite' bats tests/bats
-    fi
-done
-
-if selected chapter 18 || selected project 14; then
-    cd "$lab/source/projects/project-14"
+if selected chapter 18; then
+    cd "$lab/source/chapters/chapter-18"
     python3 fixtures/api-server.py > "$lab/http.log" 2>&1 &
     fixture_pid=$!
     ready=0
@@ -145,21 +117,10 @@ if selected chapter 18 || selected project 14; then
         printf 'The lab fixture needs loopback port 8080.\n' >&2
         exit 1
     fi
-    if selected chapter 18; then
-        check 'chapter-18' bash "$lab/source/chapters/chapter-18/lab.sh"
-    fi
-    if selected project 14; then
-        check 'Project 14' timeout 150s ./tests/test-apimon.sh
-    fi
+    check 'chapter-18' bash lab.sh
     kill "$fixture_pid"
     wait "$fixture_pid" 2>/dev/null || true
     fixture_pid=
-fi
-
-if selected project 15; then
-    cd "$lab/source/projects/project-15"
-    ./fixtures/create-releases.sh
-    check 'Project 15' timeout 120s ./tests/test-deployctl.sh
 fi
 
 if selected capstone; then

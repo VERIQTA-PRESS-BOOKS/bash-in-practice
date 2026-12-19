@@ -152,9 +152,10 @@ check_endpoint_once() {
     local endpoint="$1"
     local status
 
-    status="$(curl --disable --fail --silent --show-error \
+    status="$(curl --disable --globoff --fail --silent \
         --connect-timeout 5 --max-time 10 --proto '=http,https' \
-        --output /dev/null --write-out '%{http_code}' --url "$endpoint")" ||
+        --output /dev/null --write-out '%{http_code}' \
+        --url "$endpoint" 2>/dev/null)" ||
         return 1
     [[ "$status" == 2[0-9][0-9] ]]
 }
@@ -167,11 +168,11 @@ check_endpoint() {
         check_endpoint_once \
         "$endpoint"
     then
-        log_info "Endpoint healthy: $endpoint"
+        log_info "Endpoint check passed"
         return 0
     fi
 
-    log_warn "Endpoint unhealthy: $endpoint"
+    log_warn "Endpoint check failed"
     return 1
 }
 
@@ -180,14 +181,14 @@ call_status_api() {
     local response
 
     if ! response="$(
-        curl --disable \
-            -fsS \
+        curl --disable --globoff \
+            -fs \
             --connect-timeout 5 \
             --max-time 10 \
-            --proto "=http,https" --url "$api_url"
+            --proto "=http,https" --url "$api_url" 2>/dev/null
     )"
     then
-        log_warn "API request failed: $api_url"
+        log_warn "API request failed"
         return 1
     fi
 
@@ -217,7 +218,7 @@ check_api_status() {
     fi
 
     log_warn \
-        "API status is '${status:-missing}'"
+        "API did not report healthy status"
 
     return 1
 }
@@ -240,8 +241,8 @@ get_log_matches() {
 check_remote_host() {
     local remote_host="$1"
 
-    timeout --kill-after=2s 15s ssh \
-        -o BatchMode=yes \
+    timeout --kill-after=2s 15s ssh -n \
+        -o BatchMode=yes -o StrictHostKeyChecking=yes \
         -o ConnectTimeout=5 \
         -- "$remote_host" \
         hostname >/dev/null
