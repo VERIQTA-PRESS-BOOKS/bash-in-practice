@@ -76,6 +76,6 @@ Use the number printed in your book to open the matching lab. Open the chapter R
 
 ## License
 
-The original code, fixtures, configuration, and supporting documentation in this companion edition are available under the [MIT License](LICENSE). Keep the copyright and license notices when distributing copies or substantial portions of these materials.
+Copyright © 2027 Ann Ogechi Felix. All rights reserved. [Companion terms](LICENSE) permit authorized readers to run the supplied files as provided for private study. Modification, redistribution, and resale require written permission.
 
 The separately published *Bash in Practice* book is copyright © 2027 Ann Ogechi Felix and is governed by its own copyright notice.

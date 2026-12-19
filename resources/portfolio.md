@@ -26,7 +26,7 @@ Choose one lab you can explain and reproduce. An interviewer should be able to s
 
 2. Choose one change with a measurable result. For example, extend a server report to distinguish warnings from incomplete measurements.
 3. Add a reproducible check for the change. Record one successful case and one controlled failure. Keep the exact commands and their exit statuses.
-4. Credit *Bash in Practice* and link to the original companion. Check the permissions that apply before publishing any reused source. You can publish your own write-up and implementation with a link to the exercise.
+4. Credit *Bash in Practice* and link to the original companion. Publish your independently written implementation and write-up. Link to the exercise and keep the supplied companion files out of your portfolio repository.
 
 ## 3. Prepare your lab for GitHub
 
