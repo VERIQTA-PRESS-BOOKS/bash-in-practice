@@ -46,11 +46,11 @@ Use the number printed in your book to open the matching lab. Open the chapter R
 - [Reading order](resources/book-map.md) lists the chapter labs and capstone in book order.
 - [Practice with the book’s references](resources/reference.md) links to runnable examples and documentation.
 
-## Turn a project into portfolio work
+## Turn a chapter lab into portfolio work
 
 - [Build your own Bash lab](resources/setup.md) and save a clean starting point.
-- [Plan a project extension](resources/portfolio.md), test it, and collect evidence you can explain in an interview.
-- Use the [project README template](resources/portfolio-readme-template.md) to make your own repository reproducible.
+- [Plan a lab extension](resources/portfolio.md), test it, and collect evidence you can explain in an interview.
+- Use the [portfolio README template](resources/portfolio-readme-template.md) to make your own repository reproducible.
 
 ## Copy a file or check your work
 
@@ -76,6 +76,6 @@ Use the number printed in your book to open the matching lab. Open the chapter R
 
 ## License
 
-The original code, fixtures, configuration, and supporting documentation in this companion edition are available under the [MIT License](LICENSE). Keep the copyright and license notices when sharing copies or substantial portions of these materials.
+The original code, fixtures, configuration, and supporting documentation in this companion edition are available under the [MIT License](LICENSE). Keep the copyright and license notices when distributing copies or substantial portions of these materials.
 
 The separately published *Bash in Practice* book is copyright © 2027 Ann Ogechi Felix and is governed by its own copyright notice.

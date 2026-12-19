@@ -1,4 +1,4 @@
-# Project name
+# Lab name
 
 ## Goal
 
@@ -12,11 +12,11 @@ Describe the operational problem in one or two sentences.
 
 ## What I built
 
-- Identify the book project you started with and link to its companion page.
+- Name the chapter lab or capstone you extended and link to its companion page.
 - Describe what your implementation adds or changes.
 - Explain one design decision and how you checked it.
 
-## Run the project
+## Run the lab
 
 List the setup and execution commands, starting from a fresh checkout. Show the expected result for each main step.
 

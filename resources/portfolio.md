@@ -1,13 +1,14 @@
-# Turn a lab into a portfolio project
+# Build on a chapter lab for your portfolio
 
-Choose one project you can explain and reproduce. An interviewer should be able to see what problem you worked on, what you changed, and what evidence you collected.
+Choose one lab you can explain and reproduce. An interviewer should be able to see what problem you worked on, what you changed, and what evidence you collected.
 
 ## 1. Start with a verified baseline
 
 1. Pick a [chapter lab](../chapters/) or the [Chapter 20 capstone](../capstone/) as the starting point.
-2. Run the baseline in your [own lab](setup.md). From the companion root, use the matching number to run the supplied checks.
+2. Run the baseline in your [own lab](setup.md). From the companion root, run the check for your chosen lab. For example, use `chapter 4` for Chapter 4 or `capstone` for the Chapter 20 toolkit.
 
    ```bash
+   bash scripts/verify-labs.sh chapter 4
    bash scripts/verify-labs.sh capstone
    ```
 
@@ -27,9 +28,9 @@ Choose one project you can explain and reproduce. An interviewer should be able 
 3. Add a reproducible check for the change. Record one successful case and one controlled failure. Keep the exact commands and their exit statuses.
 4. Credit *Bash in Practice* and link to the original companion. Check the permissions that apply before publishing any reused source. You can publish your own write-up and implementation with a link to the exercise.
 
-## 3. Prepare your project for GitHub
+## 3. Prepare your lab for GitHub
 
-- Start with the [project README template](portfolio-readme-template.md).
+- Start with the [portfolio README template](portfolio-readme-template.md).
 - Include your lab prerequisites, runnable commands, expected results, and how you verified your change.
 - Use synthetic data. Review `git status --short` before committing and leave credentials, private keys, host details, and raw operational logs out of public files.
 - Follow GitHub’s [repository creation guide](https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-new-repository) when you are ready to publish your own repository.
@@ -37,8 +38,8 @@ Choose one project you can explain and reproduce. An interviewer should be able 
 
 ## 4. Write a résumé bullet from your evidence
 
-Use an action, the project scope, and a verified result. Identify it as a personal lab project if that is where you ran it.
+Use an action, the scope of your lab, and a verified result. Identify it as a personal lab if that is where you ran it.
 
 > Extended a Bash server report in an Ubuntu lab, verified warning and incomplete results with synthetic inputs, and documented the test commands and exit statuses.
 
-Use this wording only if it describes what you actually ran. Substitute your own result and link to the project README.
+Use this wording only if it describes what you actually ran. Substitute your own result and link to your README.
